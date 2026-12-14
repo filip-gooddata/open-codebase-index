@@ -1,0 +1,49 @@
+CHANGELOG.md
+  s_0aaf06a48a1475::t_28a735c6942e14 14,18,23
+docs/configuration.md
+  s_0aaf06a48a1475::t_58a4f12a1d13f1 106,129,133,135,137
+docs/installation.md
+  s_0aaf06a48a1475::t_038fb1b32e7e51 281
+native/src/store.rs
+  s_0aaf06a48a1475::t_db40dec72e6442 25,30-33,337-357,690-692,714-715,817-825,1254-1258,1380,1835-1907
+src/git/post-checkout-hook.ts
+  s_0aaf06a48a1475::t_753f6204441c4c 652-656,659-661
+src/indexer/index.ts
+  s_0aaf06a48a1475::t_9154cc38847b87 460-462,1465-1471,4658-4659,4675-4681,5056-5059,8217-8237,8241,8377,8416-8419,8435-8496,8498-8504,8506-8530
+src/indexer/vector-publication.ts
+  s_08f7e061603e2b::t_d6f85c4c8c5a89 1,14,26,70-73,76-77,83-86,99-103,106,115-119,156,167-170,178-188
+tests/native.test.ts
+  s_0aaf06a48a1475::t_22db29bf5a7fd5 1793,1982
+tests/post-checkout-hook.test.ts
+  s_0aaf06a48a1475::t_0bf6e45ac72d35 878-902
+tests/vector-integrity.test.ts
+  s_0aaf06a48a1475::t_2fd0022d88d38a 261,263,267,270,272-279,488-625,669,695,699,708-711,716-743
+tests/vector-publication-multiprocess.test.ts
+  s_0aaf06a48a1475::t_0d7dcc4daf2e38 128,161
+tests/vector-publication.test.ts
+  s_0aaf06a48a1475::t_86f379c05e1978 94,100-148,162,264
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "280a4a2f6668ff801d988abb456f54d6cc05226a",
+  "prompts": {},
+  "sessions": {
+    "s_08f7e061603e2b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27504-72b6-7203-863c-fd9f53af9dac",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    },
+    "s_0aaf06a48a1475": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "33773830-c6ba-40e9-939f-1b10f8e663b8",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

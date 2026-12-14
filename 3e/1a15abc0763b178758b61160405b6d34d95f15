@@ -1,0 +1,59 @@
+ARCHITECTURE.md
+  s_0aaf06a48a1475::t_fbf26ecfb2fa4f 239-240
+CHANGELOG.md
+  s_0aaf06a48a1475::t_dab953c368bbf9 10-30
+contrib/local-wrapper/README.md
+  s_0aaf06a48a1475::t_c01a1d0860f7b8 73-74
+docs/configuration.md
+  s_0aaf06a48a1475::t_abefa05e762e22 106,109,111,114,120-137
+docs/installation.md
+  s_0aaf06a48a1475::t_ac002558f8dd90 274-282
+docs/local-wrapper.md
+  s_0aaf06a48a1475::t_2c83607c0965c1 232-236
+docs/tools.md
+  s_0aaf06a48a1475::t_3f37df122ce463 271-272,319-320
+src/indexer/index.ts
+  s_0aaf06a48a1475::t_3c51438b3ad89c 681,8013-8014
+src/indexer/vector-publication.ts
+  s_0aaf06a48a1475::t_bd43c42a6a0aeb 32,145-146,149-151,154-155
+tests/fixtures/vector-publication-worker.ts
+  s_05a6c54d824a3a::t_0ef12a2fa24bab 1-101
+tests/indexer-checkpoint-resume.test.ts
+  s_0aaf06a48a1475::t_4ff08c79eaee9b 11,223,471
+tests/keyword-tokenizer-upgrade.test.ts
+  s_0aaf06a48a1475::t_a671d679945303 7,55,136,138-144
+tests/multiprocess-indexing.test.ts
+  s_0aaf06a48a1475::t_f5e5e5c13a0f66 16-20,353-370,694,704-705,708,721-722,724,736,741-743,756,774-777,792,804-806,815-817,826-827,830,841-843,858,874,2080,2082
+tests/native.test.ts
+  s_0aaf06a48a1475::t_af3ee1d73161ca 18-43,1787-1789,1793,1824-1836,1840,1842,1844,1870-1871,1875,1889,1915,1934,1936-1937,1942,1944-1958,1961,1972-1979,1982-1988
+tests/vector-integrity.test.ts
+  s_0aaf06a48a1475::t_480972494213df 16,357,363,365-370,374-391,395
+tests/vector-publication-multiprocess.test.ts
+  s_05a6c54d824a3a::t_4f32e34920068e 1-193
+tests/vector-publication.test.ts
+  s_0aaf06a48a1475::t_e940ae9e895c24 93-94
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "3e1a15abc0763b178758b61160405b6d34d95f15",
+  "prompts": {},
+  "sessions": {
+    "s_05a6c54d824a3a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a274bb-2c88-7791-b4bb-be9be3da48ad",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    },
+    "s_0aaf06a48a1475": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "33773830-c6ba-40e9-939f-1b10f8e663b8",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

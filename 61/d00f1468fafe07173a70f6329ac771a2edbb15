@@ -1,0 +1,37 @@
+docs/installation.md
+  s_0aaf06a48a1475::t_f563c7f0305b65 281
+native/src/store.rs
+  s_0aaf06a48a1475::t_76544b003c5978 27,38,1252-1253,1257-1291,1300-1303,1305-1314,1316-1319,2050-2131
+src/indexer/index.ts
+  s_0aaf06a48a1475::t_ca72a725baa626 889-891,3049-3052,3073-3104,3123-3125,4636,4645-4647,8460,8463,8466-8471,8474,8476-8478,8520,8546,8566
+src/indexer/vector-publication.ts
+  s_c8adf210aa193f::t_6d95c5de7a4626 113-118,122-131,133,208-209,213-214
+tests/vector-integrity.test.ts
+  s_0aaf06a48a1475::t_f65adb60fbb148 538-562,841-868
+tests/vector-publication.test.ts
+  s_0aaf06a48a1475::t_f48c5cc670293b 161-186
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "61d00f1468fafe07173a70f6329ac771a2edbb15",
+  "prompts": {},
+  "sessions": {
+    "s_0aaf06a48a1475": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "33773830-c6ba-40e9-939f-1b10f8e663b8",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    },
+    "s_c8adf210aa193f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2755a-81fb-79a2-b6a6-08affb697937",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

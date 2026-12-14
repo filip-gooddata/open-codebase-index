@@ -1,0 +1,41 @@
+CHANGELOG.md
+  s_0aaf06a48a1475::t_d2ce5478cee055 18
+docs/installation.md
+  s_0aaf06a48a1475::t_4c881b8bb4e034 281
+native/src/store.rs
+  s_0aaf06a48a1475::t_1e01f6fff3d4b3 370-373,375,683-687,704-708,1073-1080,1305-1314,1318-1319
+src/config/schema.ts
+  s_0aaf06a48a1475::t_d6cbffa80a2e02 40-42
+src/indexer/index.ts
+  s_0aaf06a48a1475::t_29f1b630736276 10,4201-4228,5094-5096,5098,8572,8577,8603,8610,8620,8656
+src/tools/operations.ts
+  s_e3153dd21b43ff::t_ecd075daea48cb 3,93
+tests/repository-route-indexer-guards.test.ts
+  s_0aaf06a48a1475::t_1781f7b9c94428 12,217-239
+tests/vector-integrity.test.ts
+  s_e3153dd21b43ff::t_e357a0aa911b90 671-718
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "1873b06c33f4ac0f4157add26583fddd38b2c328",
+  "prompts": {},
+  "sessions": {
+    "s_0aaf06a48a1475": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "33773830-c6ba-40e9-939f-1b10f8e663b8",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    },
+    "s_e3153dd21b43ff": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27473-c658-76a0-ba07-a81687f0bc2c",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

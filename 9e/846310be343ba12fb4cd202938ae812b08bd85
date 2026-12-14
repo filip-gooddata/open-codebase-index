@@ -1,0 +1,35 @@
+src/adapters/hooks-cli.ts
+  s_0aaf06a48a1475::t_0634c6b3f1667b 40-52
+tests/cbi-cli.test.ts
+  s_0aaf06a48a1475::t_a6088d26eb47ad 3-4,166-290
+tests/hooks-install.test.ts
+  s_0aaf06a48a1475::t_e6094961078895 88
+tests/post-checkout-hook.test.ts
+  s_0aaf06a48a1475::t_1fe86ef940ec99 7,9-13,26,279,345,362,387,411,417,465,710-887
+tests/vector-publication.test.ts
+  s_a41729d0c0fd2d::t_2ee8e5766d43f7 1-252
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "9e846310be343ba12fb4cd202938ae812b08bd85",
+  "prompts": {},
+  "sessions": {
+    "s_0aaf06a48a1475": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "33773830-c6ba-40e9-939f-1b10f8e663b8",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    },
+    "s_a41729d0c0fd2d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a273f4-9ae3-7f90-8334-ca0748475505",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

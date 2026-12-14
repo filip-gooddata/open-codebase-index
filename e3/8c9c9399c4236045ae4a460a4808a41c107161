@@ -1,0 +1,29 @@
+src/indexer/index.ts
+  s_0aaf06a48a1475::t_a62a07b34b3a6d 1743-1748,8151,8169-8187,8191,8203,8343
+tests/vector-integrity.test.ts
+  s_30c9c6191e83dd::t_b4c2d138804ae5 225,228,331-344,414-416,451-457
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "e38c9c9399c4236045ae4a460a4808a41c107161",
+  "prompts": {},
+  "sessions": {
+    "s_0aaf06a48a1475": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "33773830-c6ba-40e9-939f-1b10f8e663b8",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    },
+    "s_30c9c6191e83dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "42f2e455-c864-45d6-8946-e61ed3daac8e",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

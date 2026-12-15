@@ -1,0 +1,35 @@
+.claude-plugin/marketplace.json
+  s_0aaf06a48a1475::t_b80876bb19f2c6 13
+.claude-plugin/plugin.json
+  s_0aaf06a48a1475::t_10c588c98b5b4b 3,37,43
+.codex-plugin/plugin.json
+  s_0aaf06a48a1475::t_af08e8c7397fff 3
+.mcp.json
+  s_0aaf06a48a1475::t_e502308e7eb177 7,15
+CHANGELOG.md
+  s_0aaf06a48a1475::t_92a36b0d2efc62 10-13
+commands/index.md
+  s_0aaf06a48a1475::t_27f5a92eed5463 36
+commands/status.md
+  s_0aaf06a48a1475::t_a44edf4cfa1733 26
+package-lock.json
+  s_0aaf06a48a1475::t_eb4be0e4667efe 3,9
+package.json
+  s_0aaf06a48a1475::t_51c23eead6bd29 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5fdc7c32a3b59415127bdf6257485b39ad5e04b9",
+  "prompts": {},
+  "sessions": {
+    "s_0aaf06a48a1475": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "33773830-c6ba-40e9-939f-1b10f8e663b8",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

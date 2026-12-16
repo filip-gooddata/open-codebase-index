@@ -1,0 +1,27 @@
+CHANGELOG.md
+  s_52203834ae8b9a::t_66acab6ea992da 18
+docs/evaluation.md
+  s_52203834ae8b9a::t_34f3654b7e0105 170-172
+src/indexer/index.ts
+  s_52203834ae8b9a::t_858f36cb261c9c 7824
+src/indexer/search-ranking.ts
+  s_52203834ae8b9a::t_fe437786df4b0f 167-170,175-176,178-185
+tests/retrieval-ranking.test.ts
+  s_52203834ae8b9a::t_577c9552c83cbb 387-388,396,400,405-433,441,451,458-461,470
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ad93d51620c4f6fb0e2611c3cce376780f96b742",
+  "prompts": {},
+  "sessions": {
+    "s_52203834ae8b9a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a273d5-b4c5-70a2-b4fb-f4bafaf1785e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

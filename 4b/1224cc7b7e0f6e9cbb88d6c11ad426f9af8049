@@ -1,0 +1,25 @@
+CHANGELOG.md
+  s_6320e9065b58c5::t_0f3435d321421b 12
+contrib/local-wrapper/README.md
+  s_6320e9065b58c5::t_c8ec40659b4060 60-83
+contrib/local-wrapper/mcp/ocbi-mcp
+  s_6320e9065b58c5::t_14d23a0097c0fd 5-20
+contrib/local-wrapper/test/run-tests.sh
+  s_6320e9065b58c5::t_1d1b28bd6c6020 162-184
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4b1224cc7b7e0f6e9cbb88d6c11ad426f9af8049",
+  "prompts": {},
+  "sessions": {
+    "s_6320e9065b58c5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b42a86e6-4335-4449-a34b-287e2015a581",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

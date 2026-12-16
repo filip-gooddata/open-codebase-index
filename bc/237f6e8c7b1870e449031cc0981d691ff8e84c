@@ -1,0 +1,31 @@
+CHANGELOG.md
+  s_22f84a037084e5::t_ca1ee19c4eff23 10-13
+native/src/db.rs
+  s_f76cbd582833b9::t_30daa69d654c71 8-9,45-77,207-218,251-254,343
+native/src/db/cleanup_scaling_tests.rs
+  s_f76cbd582833b9::t_5fa0cd2bde06c7 1-800
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bc237f6e8c7b1870e449031cc0981d691ff8e84c",
+  "prompts": {},
+  "sessions": {
+    "s_22f84a037084e5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2741a-f810-7351-822b-ff00447e670b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    },
+    "s_f76cbd582833b9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4fac298b-8611-4df5-b7df-3ddf51539e6a",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

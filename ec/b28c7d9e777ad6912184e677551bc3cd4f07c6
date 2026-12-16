@@ -1,0 +1,21 @@
+contrib/local-wrapper/monitor/ocbi-monitor.mjs
+  s_52203834ae8b9a::t_5e54889b4877e0 488,512,830
+contrib/local-wrapper/monitor/test/ocbi-monitor.test.mjs
+  s_52203834ae8b9a::t_5cbaaf9e003e19 870-888
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ecb28c7d9e777ad6912184e677551bc3cd4f07c6",
+  "prompts": {},
+  "sessions": {
+    "s_52203834ae8b9a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a273d5-b4c5-70a2-b4fb-f4bafaf1785e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

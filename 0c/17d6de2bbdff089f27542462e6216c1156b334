@@ -1,0 +1,27 @@
+docs/evaluation.md
+  s_c903c206a535ba::t_9c866a29b8da10 170-172
+src/indexer/index.ts
+  s_c903c206a535ba::t_2f29e9f1a6a0eb 67,7824
+src/indexer/search-ranking.ts
+  s_c903c206a535ba::t_dedafad19de4dc 166-191
+tests/definition-ranking.test.ts
+  s_c903c206a535ba::t_0e190a5ee06b9f 373-431
+tests/retrieval-ranking.test.ts
+  s_c903c206a535ba::t_20edfc5a7575fb 22,381-464
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0c17d6de2bbdff089f27542462e6216c1156b334",
+  "prompts": {},
+  "sessions": {
+    "s_c903c206a535ba": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6d13de7f-8eeb-4c0e-a6ad-9bda92177386",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

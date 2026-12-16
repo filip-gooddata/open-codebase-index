@@ -1,0 +1,35 @@
+ARCHITECTURE.md
+  s_52203834ae8b9a::t_6e0e9477980bc5 98
+src/indexer/index.ts
+  s_e1b934e1e7b65d::t_33f422801e877a 8155-8157,8231-8237
+src/indexer/resolution-config-state.ts
+  s_e1b934e1e7b65d::t_517f1e551faab5 45-46,245,247
+src/utils/auto-index.ts
+  s_e1b934e1e7b65d::t_cad0a83edd073c 674
+tests/resolution-invalidation.test.ts
+  s_52203834ae8b9a::t_432b8d43bc24e6 22-26,479-516
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a51b1ec7d318a89fe842127f71580d2bd3622f7b",
+  "prompts": {},
+  "sessions": {
+    "s_52203834ae8b9a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a273d5-b4c5-70a2-b4fb-f4bafaf1785e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    },
+    "s_e1b934e1e7b65d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3c57bb06-ccfb-44b0-b51e-c24c07828bbe",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

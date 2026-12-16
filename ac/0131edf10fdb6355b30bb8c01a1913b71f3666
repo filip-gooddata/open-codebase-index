@@ -1,0 +1,29 @@
+ARCHITECTURE.md
+  s_52203834ae8b9a::t_3618c404835f5e 98-102
+tests/resolution-invalidation.test.ts
+  s_d2250e034e458e::t_04c54587b4ed54 558-597
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ac0131edf10fdb6355b30bb8c01a1913b71f3666",
+  "prompts": {},
+  "sessions": {
+    "s_52203834ae8b9a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a273d5-b4c5-70a2-b4fb-f4bafaf1785e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    },
+    "s_d2250e034e458e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ea217124-ba3d-49b8-a95c-be1e9d1f7e77",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

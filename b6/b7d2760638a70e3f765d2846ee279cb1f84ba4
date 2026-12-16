@@ -1,0 +1,21 @@
+src/indexer/index.ts
+  s_b6a616b630d476::t_585a34e8c413e5 6401-6408
+tests/knowledge-base-reuse.test.ts
+  s_b6a616b630d476::t_4fbf88c9c35b21 380-417
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b6b7d2760638a70e3f765d2846ee279cb1f84ba4",
+  "prompts": {},
+  "sessions": {
+    "s_b6a616b630d476": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "40bae2a9-7cab-404d-bb49-e4931e031c3e",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

@@ -1,0 +1,19 @@
+contrib/local-wrapper/monitor/test/ocbi-monitor.test.mjs
+  s_74309c8101f093::t_ae9ebbcd6aaed5 535,543-547
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "469b8956f16997862ba8018b661fd99f09b5e4ac",
+  "prompts": {},
+  "sessions": {
+    "s_74309c8101f093": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f0477137-fab6-4046-be88-e7e37ad2f1fe",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

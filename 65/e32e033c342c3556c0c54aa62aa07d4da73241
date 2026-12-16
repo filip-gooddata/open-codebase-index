@@ -1,0 +1,21 @@
+CHANGELOG.md
+  s_91d01aafaf981b::t_aa1d12fa49faf9 18
+docs/evaluation.md
+  s_91d01aafaf981b::t_d1775013d5aec9 170-172
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "65e32e033c342c3556c0c54aa62aa07d4da73241",
+  "prompts": {},
+  "sessions": {
+    "s_91d01aafaf981b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7ca15e68-f065-47a0-8da0-167527928cfd",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

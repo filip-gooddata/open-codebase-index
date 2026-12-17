@@ -1,0 +1,21 @@
+src/indexer/index.ts
+  s_52203834ae8b9a::t_b6f10b3b230694 43
+tests/seed-distance.test.ts
+  s_52203834ae8b9a::t_bd4ce11109bb97 7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2ddd4696e01e3d4fb7e020151653f8197acf0a27",
+  "prompts": {},
+  "sessions": {
+    "s_52203834ae8b9a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a273d5-b4c5-70a2-b4fb-f4bafaf1785e",
+        "model": "unknown"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

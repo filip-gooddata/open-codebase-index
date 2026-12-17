@@ -2988,7 +2988,7 @@ export class Indexer {
     const removableChunkIds = removedChunkIdList.filter((chunkId) => !sharedChunkIds.has(chunkId));
 
     if (removableChunkIds.length > 0) {
-      this.rebuildVectorStoreExcludingChunkIds(store, database, removableChunkIds);
+      this.rebuildVectorStoreExcludingChunkIds(store, database, removableChunkIds, "rebuild");
       for (const chunkId of removableChunkIds) {
         invertedIndex.removeChunk(chunkId);
       }
@@ -5029,14 +5029,38 @@ export class Indexer {
     return null;
   }
 
+  /**
+   * Drops chunks from the vector store without native remove. By default the
+   * store is compacted in memory from the vectors it holds and the caller's next
+   * save publishes it; a compaction that fails falls back to the full rebuild.
+   * `rebuild` re-reads every retained vector from SQLite, skips chunks SQLite no
+   * longer has, and publishes at once: maintenance paths use it.
+   */
   private rebuildVectorStoreExcludingChunkIds(
     store: VectorStore,
     database: Database,
-    excludedChunkIds: Iterable<string>
+    excludedChunkIds: Iterable<string>,
+    mode: "compact" | "rebuild" = "compact",
   ): void {
     const excludedSet = new Set(excludedChunkIds);
     if (excludedSet.size === 0) {
       return;
+    }
+
+    if (mode === "compact") {
+      try {
+        const { removed, retained } = store.compactExcluding(Array.from(excludedSet));
+        this.logger.gc("info", "Compacted vector store without native remove", {
+          excludedChunks: excludedSet.size,
+          removedVectors: removed,
+          retainedVectors: retained,
+        });
+        return;
+      } catch (error) {
+        this.logger.gc("warn", "Vector store compaction failed; rebuilding from SQLite", {
+          error: getErrorMessage(error),
+        });
+      }
     }
 
     const retainedEntries = store
@@ -8858,7 +8882,12 @@ export class Indexer {
 
     if (removedChunkKeys.length > 0) {
       if (this.config.indexing.mode !== "structural") {
-        this.rebuildVectorStoreExcludingChunkIds(requireLoadedCapability(store, "vector store"), database, removedChunkKeys);
+        this.rebuildVectorStoreExcludingChunkIds(
+          requireLoadedCapability(store, "vector store"),
+          database,
+          removedChunkKeys,
+          "rebuild",
+        );
       }
       for (const key of removedChunkKeys) {
         invertedIndex.removeChunk(key);

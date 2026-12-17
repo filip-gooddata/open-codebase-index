@@ -92,6 +92,17 @@ export class VectorStore {
   }
 
   /**
+   * Drops the ids from the in-memory store by building a new graph from the
+   * vectors it already holds for every other id, without native removal. Other
+   * ids keep their vectors and metadata. A failure leaves the store unchanged,
+   * and nothing is published until the next save.
+   */
+  compactExcluding(ids: string[]): { removed: number; retained: number } {
+    const result = this.inner.compactExcluding(ids) as { removed: number; retained: number };
+    return { removed: result.removed, retained: result.retained };
+  }
+
+  /**
    * Publishes the store as a new generation behind one pointer rename. The
    * publication before it stays on disk until the next save.
    */

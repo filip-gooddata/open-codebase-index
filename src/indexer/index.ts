@@ -57,6 +57,7 @@ import {
   type VectorPublication,
 } from "./vector-publication.js";
 import { getChunkGitBlame, type GitBlameMetadata } from "./git-blame.js";
+import { estimateSeedDistances } from "./seed-distance.js";
 import { applyBranchPrune, BRANCH_PRUNE_ORPHAN_GC_PENDING_KEY, BRANCH_SEED_METADATA_PREFIXES, collectBranchPruneOrphans, planBranchPrune, withoutLiveCatalogs, type BranchPrunePlan, type BranchPruneResult } from "./branch-prune.js";
 import { listWorktreeCatalogIdentities } from "../git/worktree-catalogs.js";
 import { analyzeQueryIntent, extractFilePathHint, isExplicitIdentifierLookup, stripFilePathHint } from "./intent-aware-ranking.js";
@@ -255,12 +256,13 @@ const PACKAGE_MANIFEST_MAX_BYTES = 64 * 1024;
 // Existing indexes without this metadata are the implicit version 1.
 const CALL_GRAPH_RESOLUTION_VERSION = "12";
 const FILE_DEPENDENCY_GRAPH_VERSION = 3;
-// Bounds on seed selection: commit-distance subprocesses, and candidate
-// catalogs whose sidecars and symbols are read.
+// Bounds on seed selection: commit-distance subprocesses, candidate catalogs
+// whose sidecars and symbols are read, commits listed per history walk, and
+// candidate commits per git call (well under Windows command-line limits).
 const MAX_SEED_DISTANCE_PROBES = 32;
 const MAX_SEED_DONOR_CHECKS = 128;
-// Commits per batched commit-time lookup, well under Windows command-line limits.
-const SEED_COMMIT_TIME_BATCH = 256;
+const SEED_HISTORY_WALK_LIMIT = 4096;
+const SEED_COMMIT_BATCH = 256;
 
 function parseEdgeFingerprints(value: unknown): Map<string, string> | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
@@ -2505,9 +2507,12 @@ export class Indexer {
    *
    * A store can hold hundreds of branches, so only metadata and file
    * existence are checked for all of them. A branch indexed at HEAD wins
-   * without any git call. Otherwise one batched lookup ranks the remaining
-   * commits by commit-time proximity to HEAD, and exact distances are counted
-   * for the nearest MAX_SEED_DISTANCE_PROBES commits that have a usable branch.
+   * without any git call. Otherwise a bounded history walk per batch of
+   * commits gives each one an exact distance or a lower bound (see
+   * estimateSeedDistances). Commits are visited in order of that distance,
+   * and the full donor checks run only on the way. A lower bound is confirmed
+   * with a commit count, at most MAX_SEED_DISTANCE_PROBES times, and the walk
+   * stops once no remaining commit can beat the best donor found.
    */
   private async findSeedAncestor(
     database: Database,
@@ -2547,33 +2552,81 @@ export class Indexer {
     branchesByCommit.delete(headCommit);
     if (branchesByCommit.size === 0) return null;
 
-    const rankedCommits = await this.rankCommitsByTimeProximity(headCommit, [...branchesByCommit.keys()], signal);
+    const candidates = await this.estimateCandidateDistances(headCommit, [...branchesByCommit.keys()], signal);
     let best: { key: string; distance: number } | null = null;
     let probes = 0;
-    for (const commit of rankedCommits) {
-      if (probes >= MAX_SEED_DISTANCE_PROBES || donorChecks >= MAX_SEED_DONOR_CHECKS) break;
+    for (const candidate of candidates) {
+      if (donorChecks >= MAX_SEED_DONOR_CHECKS) break;
+      if (best && candidate.distance > best.distance) break;
+      // At an equal distance only a smaller branch name can still win.
+      if (best && candidate.distance === best.distance && branchesByCommit.get(candidate.commit)![0] >= best.key) continue;
+      if (!candidate.exact && probes >= MAX_SEED_DISTANCE_PROBES) continue;
       throwIfOperationAborted(signal);
-      const key = firstUsableBranch(commit);
+      const key = firstUsableBranch(candidate.commit);
       if (!key) continue;
-      probes += 1;
-      let distance: number;
-      try {
-        const counts = await runGit(
-          this.materializedProjectRoot,
-          ["rev-list", "--left-right", "--count", `${commit}...${headCommit}`],
-          { signal },
-        );
-        const [ahead, behind] = counts.split(/\s+/u).map(Number);
-        distance = ahead + behind;
-      } catch (error: unknown) {
-        throwIfOperationAborted(signal);
-        this.logger.debug("Skipping seed candidate without a reachable commit", { branch: key, error: getErrorMessage(error) });
-        continue;
+      let distance = candidate.distance;
+      if (!candidate.exact) {
+        probes += 1;
+        try {
+          const counts = await runGit(
+            this.materializedProjectRoot,
+            ["rev-list", "--left-right", "--count", `${candidate.commit}...${headCommit}`],
+            { signal },
+          );
+          const [ahead, behind] = counts.split(/\s+/u).map(Number);
+          distance = ahead + behind;
+        } catch (error: unknown) {
+          throwIfOperationAborted(signal);
+          this.logger.debug("Skipping seed candidate without a reachable commit", { branch: key, error: getErrorMessage(error) });
+          continue;
+        }
+        if (!Number.isFinite(distance)) continue;
       }
-      if (!Number.isFinite(distance)) continue;
       if (!best || distance < best.distance || (distance === best.distance && key < best.key)) best = { key, distance };
     }
     return best?.key ?? null;
+  }
+
+  /**
+   * Gives every candidate commit that exists an exact distance to HEAD or a
+   * lower bound, sorted by it. Each batch of commits costs one history walk of
+   * at most SEED_HISTORY_WALK_LIMIT commits. Commits the walk cut off keep the
+   * walk's lower bound and are ordered by commit-time proximity, which also
+   * drops commits missing from the repository. A batch whose walk fails falls
+   * back to a lower bound of one, leaving commit counts to decide.
+   */
+  private async estimateCandidateDistances(
+    headCommit: string,
+    commits: string[],
+    signal?: AbortSignal,
+  ): Promise<Array<{ commit: string; distance: number; exact: boolean }>> {
+    const listed: Array<{ commit: string; distance: number; exact: boolean }> = [];
+    const unlistedBounds = new Map<string, number>();
+    for (let start = 0; start < commits.length; start += SEED_COMMIT_BATCH) {
+      const batch = commits.slice(start, start + SEED_COMMIT_BATCH);
+      let estimates: ReturnType<typeof estimateSeedDistances> = null;
+      try {
+        const listing = await runGit(
+          this.materializedProjectRoot,
+          ["rev-list", "--date-order", "--parents", "--ignore-missing", `--max-count=${SEED_HISTORY_WALK_LIMIT}`, headCommit, ...batch],
+          { signal },
+        );
+        estimates = estimateSeedDistances(listing, headCommit, batch);
+      } catch (error: unknown) {
+        throwIfOperationAborted(signal);
+        this.logger.debug("Seed candidate history walk failed", { error: getErrorMessage(error) });
+      }
+      for (const commit of batch) {
+        const estimate = estimates?.get(commit);
+        if (estimate?.listed) listed.push({ commit, distance: estimate.distance, exact: estimate.exact });
+        else unlistedBounds.set(commit, Math.max(1, estimate?.distance ?? 1));
+      }
+    }
+    const byTime = await this.rankCommitsByTimeProximity(headCommit, [...unlistedBounds.keys()], signal);
+    const unlisted = byTime.map((commit) => ({ commit, distance: unlistedBounds.get(commit)!, exact: false }));
+    // Stable sort keeps the time order among unlisted commits with equal bounds.
+    return [...listed.sort((left, right) => (left.commit < right.commit ? -1 : left.commit > right.commit ? 1 : 0)), ...unlisted]
+      .sort((left, right) => left.distance - right.distance || Number(right.exact) - Number(left.exact));
   }
 
   private isUsableSeedDonor(database: Database, key: string): boolean {
@@ -2595,12 +2648,12 @@ export class Indexer {
   ): Promise<string[]> {
     const commitTimes = new Map<string, number>();
     const lookups = [headCommit, ...commits];
-    for (let start = 0; start < lookups.length; start += SEED_COMMIT_TIME_BATCH) {
+    for (let start = 0; start < lookups.length; start += SEED_COMMIT_BATCH) {
       let output: string;
       try {
         output = await runGit(
           this.materializedProjectRoot,
-          ["rev-list", "--no-walk", "--ignore-missing", "--format=%H %ct", ...lookups.slice(start, start + SEED_COMMIT_TIME_BATCH)],
+          ["rev-list", "--no-walk", "--ignore-missing", "--format=%H %ct", ...lookups.slice(start, start + SEED_COMMIT_BATCH)],
           { signal },
         );
       } catch (error: unknown) {

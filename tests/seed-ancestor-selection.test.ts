@@ -155,6 +155,24 @@ describe("seed ancestor selection across many indexed branches", () => {
     return chain[chain.length - 1];
   }
 
+  /** Imports empty commits onto `ref`, starting from `from`, and returns them oldest first. */
+  function importCommits(ref: string, from: string, times: number[], merge?: string): string[] {
+    const stream = times.map((time, offset) => `commit refs/heads/${ref}\nmark :${offset + 1}\n`
+      + `committer Test User <test@example.com> ${time} +0000\ndata ${String(offset).length}\n${offset}\n`
+      + (offset === 0 ? `from ${from}\n${merge ? `merge ${merge}\n` : ""}` : `from :${offset}\n`) + "\n").join("");
+    execFileSync("git", ["fast-import", "--quiet", "--force"], { cwd: repo, input: stream });
+    return git(["rev-list", "--reverse", "--first-parent", `${from}..${ref}`]).split("\n");
+  }
+
+  function headTime(): number {
+    return Number(git(["show", "-s", "--format=%ct", head()]));
+  }
+
+  function distance(from: string, to: string): number {
+    const [left, right] = git(["rev-list", "--left-right", "--count", `${from}...${to}`]).split(/\s+/u).map(Number);
+    return left + right;
+  }
+
   it("prefers an exact HEAD match listed after hundreds of other branches without reading their catalogs", async () => {
     withStore((database) => {
       addFarFillers(database);
@@ -187,8 +205,11 @@ describe("seed ancestor selection across many indexed branches", () => {
       for (let index = 1; index <= 100; index += 1) addIndexedBranch(database, `b${String(index).padStart(3, "0")}`, chain[index]);
       addIndexedBranch(database, "zz-near", chain[CHAIN_LENGTH - 3]);
     });
+    const catalogReads = vi.spyOn(Indexer.prototype as unknown as SeedSelector, "hasCallEdgeRecord");
 
     expect(await select(head())).toBe("zz-near");
+    // Graph distances order the candidates, so only the winner's sidecars are read.
+    expect(catalogReads.mock.calls.map(([branch]) => branch)).toEqual(["zz-near"]);
   });
 
   it("picks a closer diverged sibling over a farther ancestor", async () => {
@@ -255,6 +276,51 @@ describe("seed ancestor selection across many indexed branches", () => {
     });
 
     expect(await select(head())).toBe("zz-2-near");
+  });
+
+  it("picks the closest branch when commit times point elsewhere", async () => {
+    // Forty farther commits share HEAD's commit time, and the closest one is dated years earlier.
+    const time = headTime();
+    const far = importCommits("far", chain[0], Array.from({ length: 40 }, () => time));
+    const [near] = importCommits("near", chain[CHAIN_LENGTH - 3], [BASE_TIME - 10 * 365 * 86_400]);
+    withStore((database) => {
+      far.forEach((commit, index) => addIndexedBranch(database, `a-far-${String(index).padStart(2, "0")}`, commit));
+      addIndexedBranch(database, "zz-near", near);
+    });
+    expect(distance(near, head())).toBe(3);
+
+    expect(await select(head())).toBe("zz-near");
+  });
+
+  it("measures distance to a merge HEAD through both parents", async () => {
+    const side = importCommits("side", chain[CHAIN_LENGTH - 30], [headTime() + 60, headTime() + 120, headTime() + 180]);
+    const [merge] = importCommits("merged", head(), [headTime() + 240], side[2]);
+    withStore((database) => {
+      addFarFillers(database);
+      addIndexedBranch(database, "zz-main", head());
+      addIndexedBranch(database, "zz-side", side[2]);
+      addIndexedBranch(database, "zz-side-base", side[0]);
+    });
+    expect([distance(head(), merge), distance(side[2], merge), distance(side[0], merge)]).toEqual([4, 30, 32]);
+
+    expect(await select(merge)).toBe("zz-main");
+  });
+
+  it("still finds donors that the bounded history walk cut off", async () => {
+    // A history longer than the walk limit, then a sibling dated before all of it.
+    const start = headTime();
+    const long = importCommits("main", head(), Array.from({ length: 4200 }, (_, index) => start + 60 * (index + 1)));
+    const target = long[long.length - 1];
+    const [stale] = importCommits("stale", chain[5], [BASE_TIME - 86_400]);
+    withStore((database) => {
+      addIndexedBranch(database, "a-stale-sibling", stale);
+      addIndexedBranch(database, "b-old-ancestor", chain[0]);
+    });
+    expect(distance(stale, target)).toBeLessThan(distance(chain[0], target));
+    expect(await select(target)).toBe("a-stale-sibling");
+
+    withStore((database) => addIndexedBranch(database, "c-listed", long[long.length - 200]));
+    expect(await select(target)).toBe("c-listed");
   });
 
   it("stops when the operation is aborted", async () => {

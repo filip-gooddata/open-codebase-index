@@ -64,7 +64,9 @@ export function formatIndexStats(stats: IndexStats, verbose: boolean = false): s
     if (stats.failedChunks > 0) {
       lines.push(`Failed: ${stats.failedChunks} chunks.`);
     }
+  }
 
+  if (stats.indexedChunks > 0 || stats.seededFrom) {
     lines.push(stats.mode === "structural"
       ? `Duration: ${(stats.durationMs / 1000).toFixed(1)}s`
       : `Tokens: ${stats.tokensUsed.toLocaleString()}, Duration: ${(stats.durationMs / 1000).toFixed(1)}s`);

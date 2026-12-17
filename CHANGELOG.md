@@ -7,10 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.38.2-gd.17] - 2026-12-17
+
+Fork release on top of 0.38.2-gd.16. Existing stores stay readable. No forced rebuild is needed.
+
 ### Added
 
 - The local `ocbi-mcp` launcher can release idle engines for linked worktrees in selected folders. Connections stay open and the next request wakes the engine. The setting is opt-in because watching pauses while the engine sleeps.
 - The local health monitor raises a `partial-index` alert when a refresh, even one that exits 0, leaves at least 100 files unindexed (configurable with `partialIndexFileCount`, 0 disables it) and its summary shows that files could not be read, as when a temporary checkout disappears during a refresh.
+
+### Changed
+
+- When a refresh removes chunks, the native module can rebuild the search graph directly from retained vectors and publish it once. This avoids reading each retained chunk and embedding from SQLite. Work still grows with the vector count, and the process briefly holds both graphs in memory. A failed compaction falls back to rebuilding from SQLite.
 
 ### Fixed
 

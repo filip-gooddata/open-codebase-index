@@ -40,6 +40,7 @@ import type { ParsedFile, SymbolData, CallEdgeData, PathHopData, ReachabilityDat
 import { getBranchOrDefault, getBaseBranch, getHeadPath, isGitRepo } from "../git/index.js";
 import { isFullGitCommit, resolveLocalGitCommit, withMaterializedBranch } from "../git/branch-materialization.js";
 import { runGit } from "../git/branch-resolution.js";
+import { estimateSeedDistances } from "../git/seed-distance.js";
 import type { HostMode } from "../config/host.js";
 import { isProjectIndexPathOwnedByProject, resolveProjectIndexPath } from "../config/paths.js";
 import { resolveMatchedRepositoryRoute, type RepositoryRoute } from "../config/repository-route.js";
@@ -57,7 +58,6 @@ import {
   type VectorPublication,
 } from "./vector-publication.js";
 import { getChunkGitBlame, type GitBlameMetadata } from "./git-blame.js";
-import { estimateSeedDistances } from "./seed-distance.js";
 import { applyBranchPrune, BRANCH_PRUNE_ORPHAN_GC_PENDING_KEY, BRANCH_SEED_METADATA_PREFIXES, collectBranchPruneOrphans, planBranchPrune, withoutLiveCatalogs, type BranchPrunePlan, type BranchPruneResult } from "./branch-prune.js";
 import { listWorktreeCatalogIdentities } from "../git/worktree-catalogs.js";
 import { analyzeQueryIntent, extractFilePathHint, isExplicitIdentifierLookup, stripFilePathHint } from "./intent-aware-ranking.js";

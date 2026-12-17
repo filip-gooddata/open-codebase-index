@@ -4,7 +4,7 @@ import * as os from "os";
 import * as path from "path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { estimateSeedDistances } from "../src/indexer/seed-distance.js";
+import { estimateSeedDistances } from "../src/git/seed-distance.js";
 
 const BASE_TIME = 1_700_000_000;
 

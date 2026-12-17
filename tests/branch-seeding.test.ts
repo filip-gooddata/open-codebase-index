@@ -272,6 +272,33 @@ export function useMul(): number {
     return { snapshot: graphSnapshot(await databaseOf(indexer), branch), stats, indexer };
   }
 
+  it("includes catalog seeding in the reported duration even when no chunks need embedding", async () => {
+    await indexMain();
+    git(repo, ["checkout", "-b", "timed-seed"]);
+    config.debug.metrics = true;
+    const indexer = createIndexer(repo);
+    const copy = Database.prototype.copyBranchCatalog;
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    vi.spyOn(Database.prototype, "copyBranchCatalog").mockImplementationOnce(function (
+      this: Database,
+      fromBranch,
+      toBranch,
+    ) {
+      clock.mockReturnValue(now + 3_000);
+      return copy.call(this, fromBranch, toBranch);
+    });
+
+    const stats = await indexer.index();
+    expect(stats.seededFrom).toBe("main");
+    expect(stats.indexedChunks).toBe(0);
+    expect(stats.durationMs).toBe(3_000);
+    expect(indexer.getLogger().getMetrics()).toMatchObject({
+      indexingStartTime: now,
+      indexingEndTime: now + 3_000,
+    });
+  });
+
   it("seeds a new branch from its indexed ancestor and matches a scratch build", async () => {
     const main = createIndexer(repo);
     const mainStats = await main.index();

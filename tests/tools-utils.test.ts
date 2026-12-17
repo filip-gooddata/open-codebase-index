@@ -15,7 +15,7 @@ import {
   MIN_CONTEXT_PACK_TOKEN_BUDGET,
   MAX_CONTEXT_PACK_TOKEN_BUDGET,
 } from "../src/tools/utils.js";
-import type { IndexStats, IndexProgress, SearchResult, HealthCheckResult, StatusResult } from "../src/indexer/index.js";
+import type { IndexStats, IndexProgress, SearchResult, StatusResult } from "../src/indexer/index.js";
 import type { LogEntry } from "../src/utils/logger.js";
 
 function createBaseStats(overrides: Partial<IndexStats> = {}): IndexStats {
@@ -51,6 +51,17 @@ describe("tools utils", () => {
 
       expect(result).toContain("removed 5 stale chunks");
       expect(result).toContain("15 chunks remain");
+    });
+
+    it.each([0, 5])("reports the duration of a seed with %i removals and no new chunks", (removedChunks) => {
+      const stats = createBaseStats({ totalFiles: 10, existingChunks: 15, removedChunks, durationMs: 42_500 });
+      const result = formatIndexStats({ ...stats, seededFrom: "donor-branch" });
+      expect(result).toContain("Tokens: 0, Duration: 42.5s");
+      const structural = formatIndexStats({ ...stats, mode: "structural", seededFrom: "donor-branch" });
+      expect(structural).toContain("Duration: 42.5s");
+      expect(structural).not.toContain("Tokens:");
+      expect(result).not.toContain("donor-branch");
+      expect(formatIndexStats(stats)).not.toContain("Duration:");
     });
 
     it("should show new chunks embedded", () => {
@@ -569,7 +580,7 @@ describe("tools utils", () => {
         chunkType: "other",
       }]);
       const overlongName = `${"x".repeat(100)}dangerous`;
-      const unsafeName = `dangerous\"\nrm example`;
+      const unsafeName = `dangerous"\nrm example`;
       const named = formatCodebasePeek([{
         filePath: "src/named.ts",
         startLine: 1,

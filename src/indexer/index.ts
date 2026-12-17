@@ -6039,16 +6039,6 @@ export class Indexer {
     const indexedCommit = this.expectedCommitOverride ?? materializedCommit;
     const scopedRoots = this.config.scope === "global" ? this.getScopedRoots() : null;
     const branchCatalogKey = this.getBranchCatalogKey();
-    const seedOutcome = await this.seedNewBranchFromAncestor(database, branchCatalogKey, indexedCommit, isStructural, signal);
-    const previousBranchChunkIds = database.getBranchChunkIds(branchCatalogKey);
-    const previousBranchChunkIdSet = new Set(previousBranchChunkIds);
-    const previousBranchSymbolIds = database.getBranchSymbolIds(branchCatalogKey);
-    const previousBranchSymbolIdSet = new Set(previousBranchSymbolIds);
-    const restrictExistingChunksToBranch = this.branchNameOverride !== undefined
-      || previousBranchChunkIds.length > 0
-      || database.getAllBranches().length > 0;
-    const forceScopedReembed = !isStructural && scopedRoots !== null && database.getMetadata(this.getProjectForceReembedMetadataKey()) === "true";
-    const failedForcedChunkIds = new Set<string>();
 
     if (!isStructural && !this.indexCompatibility?.compatible) {
       throw new Error(
@@ -6061,6 +6051,17 @@ export class Indexer {
     this.logger.info("Starting indexing", { projectRoot: this.projectRoot });
 
     const startTime = Date.now();
+    const seedOutcome = await this.seedNewBranchFromAncestor(database, branchCatalogKey, indexedCommit, isStructural, signal);
+    const previousBranchChunkIds = database.getBranchChunkIds(branchCatalogKey);
+    const previousBranchChunkIdSet = new Set(previousBranchChunkIds);
+    const previousBranchSymbolIds = database.getBranchSymbolIds(branchCatalogKey);
+    const previousBranchSymbolIdSet = new Set(previousBranchSymbolIds);
+    const restrictExistingChunksToBranch = this.branchNameOverride !== undefined
+      || previousBranchChunkIds.length > 0
+      || database.getAllBranches().length > 0;
+    const forceScopedReembed = !isStructural && scopedRoots !== null && database.getMetadata(this.getProjectForceReembedMetadataKey()) === "true";
+    const failedForcedChunkIds = new Set<string>();
+
     const stats: IndexStats = {
       mode: this.config.indexing.mode,
       totalFiles: 0,
@@ -7490,6 +7491,7 @@ export class Indexer {
         }
         recordKnowledgeBaseReuse(currentChunkIds);
         stats.durationMs = Date.now() - startTime;
+        this.logger.recordIndexingEnd();
         onProgress?.({
           phase: "complete",
           filesProcessed: files.length,
@@ -7538,6 +7540,7 @@ export class Indexer {
         }
         recordKnowledgeBaseReuse(currentChunkIds);
         stats.durationMs = Date.now() - startTime;
+        this.logger.recordIndexingEnd();
         onProgress?.({
           phase: "complete",
           filesProcessed: files.length,

@@ -722,6 +722,14 @@ interface ReaderArtifactFingerprint {
 }
 
 const STARTUP_WARNING_METADATA_KEY = "index.startupWarning";
+/**
+ * Set by a refresh after both global symbol and call-edge GCs ran in its
+ * transaction: every orphan symbol or call edge left since was named by the
+ * writer that orphaned it. Refresh then collects only the symbols it removed.
+ * A seed fallback deletes it; releases that do not know it run the global GCs
+ * on every refresh, and the periodic health check runs them too.
+ */
+export const CALL_GRAPH_ORPHANS_TRACKED_KEY = "callGraph.orphansTracked";
 const READER_ARTIFACT_RETRY_INTERVAL_MS = 1_000;
 
 export interface IndexProgress {
@@ -2184,13 +2192,34 @@ export class Indexer {
     target: readonly string[],
     remove: (ids: string[]) => unknown,
     add: (ids: string[]) => unknown,
-  ): void {
+  ): string[] {
     const targetSet = new Set(target);
     const storedSet = new Set(stored);
     const removed = [...storedSet].filter((id) => !targetSet.has(id));
     const added = [...targetSet].filter((id) => !storedSet.has(id));
     if (removed.length > 0) remove(removed);
     if (added.length > 0) add(added);
+    return removed;
+  }
+
+  /**
+   * Deletes the symbols and call edges a refresh orphaned. When every earlier
+   * orphan is known to be gone, that is the removed symbols no branch holds,
+   * found from their own rows. Otherwise, the first time and after an
+   * interrupted prune or a seed fallback, both global GCs scan every symbol
+   * and call edge, and record that only named orphans remain.
+   */
+  private collectRefreshOrphanCallGraph(database: Database, removedSymbolIds: string[]): void {
+    if (
+      database.getMetadata(CALL_GRAPH_ORPHANS_TRACKED_KEY) === "1"
+      && database.getMetadata(BRANCH_PRUNE_ORPHAN_GC_PENDING_KEY) === null
+    ) {
+      database.gcOrphanSymbolsAmong(removedSymbolIds);
+      return;
+    }
+    database.gcOrphanSymbols();
+    database.gcOrphanCallEdges();
+    database.setMetadata(CALL_GRAPH_ORPHANS_TRACKED_KEY, "1");
   }
 
   private replaceBranchCatalog(
@@ -2209,7 +2238,7 @@ export class Indexer {
       (removed) => database.deleteBranchChunksForBranch(branchCatalogKey, removed),
       (added) => database.addChunksToBranchBatch(branchCatalogKey, added),
     );
-    this.applyBranchMembershipDelta(
+    const removedStoredSymbolIds = this.applyBranchMembershipDelta(
       database.getBranchSymbolIds(branchCatalogKey),
       currentSymbolIds,
       (removed) => database.deleteBranchSymbolsForBranch(branchCatalogKey, removed),
@@ -2229,12 +2258,14 @@ export class Indexer {
     }
 
     const currentSymbolIdSet = new Set(currentSymbolIds);
-    const removedSymbolCandidates = previousSymbolIds.filter((symbolId) => !currentSymbolIdSet.has(symbolId));
+    const removedSymbolCandidates = Array.from(new Set([
+      ...previousSymbolIds.filter((symbolId) => !currentSymbolIdSet.has(symbolId)),
+      ...removedStoredSymbolIds,
+    ]));
     const referencedSymbolIds = new Set(database.getReferencedSymbolIds(removedSymbolCandidates));
     const removableSymbolIds = removedSymbolCandidates.filter((symbolId) => !referencedSymbolIds.has(symbolId));
     database.clearCallEdgeTargetsForSymbols(removableSymbolIds);
-    database.gcOrphanSymbols();
-    database.gcOrphanCallEdges();
+    this.collectRefreshOrphanCallGraph(database, removableSymbolIds);
     database.gcOrphanEmbeddings();
 
     return removableChunkIds.length > 0;
@@ -2430,6 +2461,9 @@ export class Indexer {
         ancestor,
         error: getErrorMessage(error),
       });
+      // The cleared members are not named to any later GC, so the next
+      // refresh scans for orphans.
+      database.deleteMetadata(CALL_GRAPH_ORPHANS_TRACKED_KEY);
       database.clearBranch(branchCatalogKey);
       database.clearBranchSymbols(branchCatalogKey);
       database.gcUnreachableBranchCallEdges(branchCatalogKey);

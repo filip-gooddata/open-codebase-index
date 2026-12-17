@@ -7,6 +7,8 @@ mod branch_prune;
 mod call_graph;
 #[cfg(test)]
 mod cleanup_scaling_tests;
+#[cfg(test)]
+mod refresh_gc_tests;
 pub use branch_prune::*;
 pub use call_graph::*;
 
@@ -1567,6 +1569,61 @@ pub fn gc_orphan_symbols(conn: &Connection) -> DbResult<usize> {
         "#,
         [],
     )?;
+    gc_pending_branch_call_edges(conn)?;
+    Ok(count)
+}
+
+/// Delete the symbols among `symbol_ids` that no branch holds, with their call
+/// edges and those edges' targets and stale marks in every branch, then drain
+/// the queued overlay rows as the orphan GCs do. It deletes what
+/// `gc_orphan_symbols` would delete for these callers and reads only their
+/// rows, so its cost follows `symbol_ids`, not the store. It finds no orphan
+/// that a writer did not name: refresh calls it with the symbols it removed
+/// from its branch and leaves other orphans to the global GCs.
+pub fn gc_orphan_symbols_among(conn: &Connection, symbol_ids: &[String]) -> DbResult<usize> {
+    let overlay = has_branch_call_edges(conn)?;
+    let stale = overlay && has_branch_call_edges_stale(conn)?;
+    let mut held =
+        conn.prepare_cached("SELECT EXISTS (SELECT 1 FROM branch_symbols WHERE symbol_id = ?1)")?;
+    let mut edges_of =
+        conn.prepare_cached("SELECT id FROM call_edges WHERE from_symbol_id = ?1")?;
+    // One edge id at a time: an `edge_id IN (subquery)` delete lets SQLite scan
+    // a small overlay table once per caller when it has table statistics.
+    let mut delete_target = if overlay {
+        Some(conn.prepare_cached("DELETE FROM branch_call_edges WHERE edge_id = ?1")?)
+    } else {
+        None
+    };
+    let mut delete_stale = if stale {
+        Some(conn.prepare_cached("DELETE FROM branch_call_edges_stale WHERE edge_id = ?1")?)
+    } else {
+        None
+    };
+    let mut delete_edges =
+        conn.prepare_cached("DELETE FROM call_edges WHERE from_symbol_id = ?1")?;
+    let mut delete_symbol = conn.prepare_cached("DELETE FROM symbols WHERE id = ?1")?;
+    let mut seen = HashSet::with_capacity(symbol_ids.len());
+    let mut count = 0;
+    for id in symbol_ids {
+        if !seen.insert(id.as_str()) || held.query_row(params![id], |row| row.get::<_, bool>(0))? {
+            continue;
+        }
+        if overlay {
+            let edge_ids = edges_of
+                .query_map(params![id], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for edge_id in &edge_ids {
+                if let Some(statement) = delete_target.as_mut() {
+                    statement.execute(params![edge_id])?;
+                }
+                if let Some(statement) = delete_stale.as_mut() {
+                    statement.execute(params![edge_id])?;
+                }
+            }
+        }
+        delete_edges.execute(params![id])?;
+        count += delete_symbol.execute(params![id])?;
+    }
     gc_pending_branch_call_edges(conn)?;
     Ok(count)
 }

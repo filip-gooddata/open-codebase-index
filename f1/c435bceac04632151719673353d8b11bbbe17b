@@ -1,0 +1,35 @@
+CHANGELOG.md
+  s_31869b3a388909::t_6adc04b75f66fc 16
+src/git/branch-resolution.ts
+  s_31869b3a388909::t_ecdca8cb1f2686 3,114-120,124,128,136-137,142-144,156
+src/git/seed-distance.ts
+  s_31869b3a388909::t_5551e4a06a602e 2
+src/indexer/index.ts
+  s_31869b3a388909::t_9f576aac47187a 259,263-268,2513-2514,2556,2577,2594-2597,2603-2604,2606-2621,2638-2639,2646-2658,2660-2662,2665-2666
+tests/seed-ancestor-selection.test.ts
+  s_d503d2d80eb234::t_5d95617e2bd616 9,282-378
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f1c435bceac04632151719673353d8b11bbbe17b",
+  "prompts": {},
+  "sessions": {
+    "s_31869b3a388909": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "06ccfda9-11e6-46fb-a203-9de82bc92786",
+        "model": "claude-haiku-5-5"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    },
+    "s_d503d2d80eb234": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "862a9ba7-f21b-49d9-b1eb-abc9b3af84d2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

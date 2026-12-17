@@ -1181,6 +1181,15 @@ impl Database {
     }
 
     #[napi]
+    pub fn gc_orphan_symbols_among(&self, symbol_ids: Vec<String>) -> Result<u32> {
+        self.with_conn(|conn| {
+            let count = db::gc_orphan_symbols_among(conn, &symbol_ids)
+                .map_err(|e| Error::from_reason(e.to_string()))?;
+            Ok(count as u32)
+        })
+    }
+
+    #[napi]
     pub fn gc_orphan_call_edges(&self) -> Result<u32> {
         self.with_conn(|conn| {
             let count =

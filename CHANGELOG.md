@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The local `ocbi-mcp` launcher can release idle engines for linked worktrees in selected folders. Connections stay open and the next request wakes the engine. The setting is opt-in because watching pauses while the engine sleeps.
 - The local health monitor raises a `partial-index` alert when a refresh, even one that exits 0, leaves at least 100 files unindexed (configurable with `partialIndexFileCount`, 0 disables it) and its summary shows that files could not be read, as when a temporary checkout disappears during a refresh.
 
+### Fixed
+
+- When another session is refreshing the index, waiting requests check for changes to the published files before repeating a full source scan. Periodic scans still catch edits and reversions, and a freshness check still has to pass before a request can use the index.
+
 ## [0.38.2-gd.16] - 2026-12-16
 
 Fork release on top of 0.38.2-gd.15. Existing stores stay readable. No forced rebuild is needed.

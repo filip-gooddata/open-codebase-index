@@ -1,0 +1,25 @@
+src/indexer/index.ts
+  s_52203834ae8b9a::t_80ac3d12e0677d 6054-6064,7494,7543
+src/tools/utils.ts
+  s_52203834ae8b9a::t_73d30db95b7c4b 67,69
+tests/branch-seeding.test.ts
+  s_52203834ae8b9a::t_bde245bedd6816 275-301
+tests/tools-utils.test.ts
+  s_52203834ae8b9a::t_efaeb012b6fb26 18,56-66,583
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e6ef8a560f79108e5131327cd8d6485bf0652c31",
+  "prompts": {},
+  "sessions": {
+    "s_52203834ae8b9a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a273d5-b4c5-70a2-b4fb-f4bafaf1785e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

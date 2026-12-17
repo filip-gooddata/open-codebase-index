@@ -1,0 +1,37 @@
+benchmarks/vector-compaction.ts
+  s_203634ae16de0c::t_7537b1b8c367ff 1-186
+native/src/lib.rs
+  s_203634ae16de0c::t_f72a5caa10f2cf 174-179,246-258
+native/src/store.rs
+  s_203634ae16de0c::t_40d95daf9cc0a3 49-53,114-120,584-688,1635-1876
+src/indexer/index.ts
+  s_203634ae16de0c::t_4204e213a9c9cd 2991,5032-5038,5042-5043,5050-5065,8885-8890
+src/native/vector-store.ts
+  s_52203834ae8b9a::t_a4934aae683ae8 94-104
+tests/vector-compaction.test.ts
+  s_203634ae16de0c::t_860d69a687d5ff 1-361
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "fd6971c098cc5da120f66fb932760a8b863d30c8",
+  "prompts": {},
+  "sessions": {
+    "s_203634ae16de0c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fd929ef8-9da4-4c6f-b4a5-c10252f350ab",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    },
+    "s_52203834ae8b9a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a273d5-b4c5-70a2-b4fb-f4bafaf1785e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

@@ -1,0 +1,19 @@
+CHANGELOG.md
+  s_c247ac7d9d1265::t_7f9775dfdbbf0d 15-18
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1b7ea58a227daa70580f39e4e236532057f3ef9e",
+  "prompts": {},
+  "sessions": {
+    "s_c247ac7d9d1265": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b1ac7aef-213b-4f86-aa1c-a42b351e2fe8",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

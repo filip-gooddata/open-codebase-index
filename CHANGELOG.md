@@ -13,7 +13,7 @@ Fork release on top of 0.38.2-gd.17. The storage format and native module are un
 
 ### Fixed
 
-- A new branch can now reuse an eligible catalog at the same commit even when it comes after hundreds of other branch names. For other commits, a bounded Git history walk ranks candidates by graph distance before reading their catalogs. The existing safety checks still apply. The selection can fall back to a more distant catalog or a full build when the history or validation limits are reached.
+- A new branch can now reuse an eligible catalog at the same commit even when it comes after hundreds of other branch names. For other commits, OCBI ranks candidates by distance using one local Git history listing. It reads up to 4,096 history rows and avoids fetching missing commits in partial clones. The existing safety checks still apply. The selection can fall back to a more distant catalog or a full build when the history or validation limits are reached.
 - The reported indexing duration now includes choosing and copying a branch catalog. The CLI shows the duration even when the new branch reuses all of its chunks.
 
 ## [0.38.2-gd.17] - 2026-12-17

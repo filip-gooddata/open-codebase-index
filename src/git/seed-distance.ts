@@ -1,5 +1,5 @@
 export interface SeedDistanceEstimate {
-  /** Exact `git rev-list --left-right --count tip...head` when `exact`, otherwise a lower bound. */
+  /** Size of the symmetric difference in reachable commits, or a lower bound when truncated. */
   distance: number;
   exact: boolean;
   /** Whether the tip itself appears in the listing. */

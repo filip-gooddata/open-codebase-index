@@ -1,5 +1,6 @@
 import { execFile } from "child_process";
 import { randomBytes } from "crypto";
+import { pipeline } from "stream/promises";
 import { promisify } from "util";
 
 import {
@@ -110,14 +111,21 @@ function assertValidGitRemoteName(value: string): void {
   }
 }
 
+interface GitRunOptions {
+  timeout?: number;
+  signal?: AbortSignal;
+  input?: string;
+  localOnly?: boolean;
+}
+
 export async function runGitRaw(
   projectRoot: string,
   args: string[],
-  options: { timeout?: number; signal?: AbortSignal } = {},
+  options: GitRunOptions = {},
 ): Promise<string> {
   throwIfOperationAborted(options.signal);
   try {
-    const { stdout } = await execFileAsync("git", args, {
+    const execution = execFileAsync("git", args, {
       cwd: projectRoot,
       timeout: options.timeout ?? 30000,
       encoding: "utf8",
@@ -125,10 +133,15 @@ export async function runGitRaw(
       signal: options.signal,
       env: {
         ...process.env,
+        // Deny transports too, for older Git versions that ignore GIT_NO_LAZY_FETCH.
+        ...(options.localOnly ? { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" } : {}),
         GIT_TERMINAL_PROMPT: "0",
         LC_ALL: "C",
       },
     });
+    const { stdout } = options.input === undefined
+      ? await execution
+      : (await Promise.all([execution, pipeline([options.input], execution.child.stdin!)]))[0];
     throwIfOperationAborted(options.signal);
     return stdout;
   } catch (error) {
@@ -140,7 +153,7 @@ export async function runGitRaw(
 export async function runGit(
   projectRoot: string,
   args: string[],
-  options: { timeout?: number; signal?: AbortSignal } = {},
+  options: GitRunOptions = {},
 ): Promise<string> {
   return (await runGitRaw(projectRoot, args, options)).trim();
 }

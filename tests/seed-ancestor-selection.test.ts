@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ParsedCodebaseIndexConfig } from "../src/config/schema.js";
 import { parseConfig } from "../src/config/schema.js";
+import * as gitResolution from "../src/git/branch-resolution.js";
 import { BRANCH_SEED_METADATA_PREFIXES } from "../src/indexer/branch-prune.js";
 import { Indexer } from "../src/indexer/index.js";
 import { Database, hashContent } from "../src/native/index.js";
@@ -276,6 +277,103 @@ describe("seed ancestor selection across many indexed branches", () => {
     });
 
     expect(await select(head())).toBe("zz-2-near");
+  });
+
+  it.each(["history", "fallback"])("keeps the %s lookup local in a partial clone", async (mode) => {
+    const remote = path.join(tempDir, "origin.git");
+    git(["clone", "--bare", "--quiet", "--no-local", repo, remote]);
+    git(["-C", remote, "config", "uploadpack.allowFilter", "true"]);
+    const missing = git(["-C", remote, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+      "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "remote only"]);
+    git(["-C", remote, "update-ref", "refs/heads/archived", missing]);
+    const localCommits = (): string => git(["rev-list", "--no-walk", "--ignore-missing", missing]);
+    expect(localCommits()).toBe("");
+    git(["remote", "add", "origin", remote]);
+    git(["config", "core.repositoryFormatVersion", "1"]);
+    git(["config", "extensions.partialClone", "origin"]);
+    git(["config", "remote.origin.promisor", "true"]);
+    git(["config", "remote.origin.partialCloneFilter", "blob:none"]);
+    withStore((database) => {
+      addIndexedBranch(database, "archived", missing);
+      addIndexedBranch(database, "near", chain[CHAIN_LENGTH - 2]);
+    });
+
+    if (mode === "fallback") {
+      const original = gitResolution.runGit;
+      vi.spyOn(gitResolution, "runGit").mockImplementation(async (root, args, options) => {
+        if (args.includes("--date-order") || args.includes("--no-walk")) throw new Error("listing failed");
+        return original(root, args, options);
+      });
+    }
+    const donor = await select(head());
+    // Disable lazy fetching for the assertion itself, even on older Git.
+    git(["config", "--unset", "extensions.partialClone"]);
+    git(["remote", "remove", "origin"]);
+    expect(localCommits()).toBe("");
+    expect(donor).toBe("near");
+  });
+
+  it("still compares local donors when both the history and time listings fail", async () => {
+    withStore((database) => addIndexedBranch(database, "near", chain[CHAIN_LENGTH - 2]));
+    const original = gitResolution.runGit;
+    const calls = vi.spyOn(gitResolution, "runGit").mockImplementation(async (root, args, options) => {
+      if (args.includes("--date-order") || args.includes("--no-walk")) throw new Error("listing failed");
+      return original(root, args, options);
+    });
+
+    expect(await select(head())).toBe("near");
+    for (const flag of ["--date-order", "--no-walk", "--left-right"]) {
+      expect(calls.mock.calls.some(([, args]) => args.includes(flag))).toBe(true);
+    }
+  });
+
+  it("uses one history listing for more than 256 distinct commits", async () => {
+    const extra = importCommits("more", head(), Array.from({ length: 270 }, (_, i) => BASE_TIME + i));
+    withStore((database) => {
+      extra.forEach((commit, i) => addIndexedBranch(database, `branch-${i}`, commit));
+    });
+    const calls = vi.spyOn(gitResolution, "runGit");
+    expect(await select(extra[extra.length - 1])).toBe("branch-269");
+    expect(calls.mock.calls.filter(([, args]) => args[0] === "rev-list")).toHaveLength(0);
+    expect(await select(head())).toBe("branch-0");
+    expect(calls.mock.calls.filter(([, args]) => args.includes("--date-order"))).toHaveLength(1);
+    expect(calls.mock.calls.some(([, args]) => args.includes("--no-walk"))).toBe(false);
+  });
+
+  it("limits exact count probes when the history listing fails", async () => {
+    withStore((database) => {
+      chain.slice(1, 50).forEach((commit, i) => addIndexedBranch(database, `branch-${i}`, commit));
+    });
+    const original = gitResolution.runGit;
+    const calls = vi.spyOn(gitResolution, "runGit").mockImplementation(async (root, args, options) => {
+      if (args.includes("--date-order")) throw new Error("history unavailable");
+      return original(root, args, options);
+    });
+    expect(await select(head())).toBe("branch-48");
+    expect(calls.mock.calls.filter(([, args]) => args.includes("--left-right"))).toHaveLength(32);
+  });
+
+  it("bounds catalog reads when all exact matches lack edge records", async () => {
+    withStore((database) => {
+      for (let i = 0; i < 140; i += 1) addIndexedBranch(database, `partial-${i}`, head());
+    });
+    const check = vi.spyOn(Indexer.prototype as unknown as SeedSelector, "hasCallEdgeRecord").mockReturnValue(false);
+    expect(await select(head())).toBeNull();
+    expect(check).toHaveBeenCalledTimes(128);
+  });
+
+  it("propagates cancellation during the history listing without running a fallback", async () => {
+    const controller = new AbortController();
+    const original = gitResolution.runGit;
+    const calls = vi.spyOn(gitResolution, "runGit").mockImplementation(async (root, args, options) => {
+      if (args.includes("--date-order")) {
+        controller.abort(new Error("cancel selection"));
+        throw new Error("listing stopped");
+      }
+      return original(root, args, options);
+    });
+    await expect(select(head(), controller.signal)).rejects.toMatchObject({ name: "OperationCancelledError" });
+    expect(calls.mock.calls.some(([, args]) => args.includes("--no-walk") || args.includes("--left-right"))).toBe(false);
   });
 
   it("picks the closest branch when commit times point elsewhere", async () => {

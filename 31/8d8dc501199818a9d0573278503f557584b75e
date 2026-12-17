@@ -1,0 +1,33 @@
+CHANGELOG.md
+  s_52203834ae8b9a::t_f93b4e7d8fd371 21,28
+native/src/bindings/database.rs
+  s_52203834ae8b9a::t_46237ee04c0ad0 529-535
+native/src/db.rs
+  s_52203834ae8b9a::t_eb104e243d3dc4 1348-1356
+native/src/store.rs
+  s_52203834ae8b9a::t_bddcc29ba36d47 610-623,1807,1809
+src/indexer/index.ts
+  s_52203834ae8b9a::t_efd928c7f51f1f 2205-2228,2262,3042,5108-5110,5112,5116,5123,5148,5169,6059-6065,6165,6491-6494,6501,7320,7376,7436,8969,8973
+src/native/database.ts
+  s_52203834ae8b9a::t_4c6fe05bfd452d 207-211
+tests/database.test.ts
+  s_52203834ae8b9a::t_f45a3e06197a68 468-480
+tests/vector-compaction.test.ts
+  s_52203834ae8b9a::t_a7c186677e2d81 122-136,341-395,407,410
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "318d8dc501199818a9d0573278503f557584b75e",
+  "prompts": {},
+  "sessions": {
+    "s_52203834ae8b9a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a273d5-b4c5-70a2-b4fb-f4bafaf1785e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

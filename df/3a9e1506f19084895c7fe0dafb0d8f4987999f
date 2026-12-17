@@ -1,0 +1,21 @@
+src/indexer/index.ts
+  s_52203834ae8b9a::t_2608d59800eb7c 4419,4421-4424,4428,4445-4446
+tests/publication-signature.test.ts
+  s_52203834ae8b9a::t_d41fb048587e90 79-107
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "df3a9e1506f19084895c7fe0dafb0d8f4987999f",
+  "prompts": {},
+  "sessions": {
+    "s_52203834ae8b9a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a273d5-b4c5-70a2-b4fb-f4bafaf1785e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

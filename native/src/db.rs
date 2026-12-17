@@ -206,6 +206,7 @@ fn branch_call_edges_marker_is_current(conn: &Connection) -> DbResult<bool> {
         && has_schema_object(conn, "trigger", "branch_call_edges_legacy_write")?
         && has_branch_call_edges_pending_gc(conn)?
         && has_schema_object(conn, "trigger", "branch_call_edges_edge_deleted")?
+        && has_schema_object(conn, "trigger", "branch_symbols_invalidate_orphan_tracking")?
         && member_deleted_trigger_is_current(conn)?)
 }
 
@@ -338,6 +339,15 @@ fn ensure_branch_call_edges(conn: &Connection) -> DbResult<()> {
                 SELECT branch, edge_id FROM branch_call_edges WHERE edge_id = OLD.id;
                 INSERT OR IGNORE INTO branch_call_edges_pending_gc (branch, edge_id)
                 SELECT branch, edge_id FROM branch_call_edges_stale WHERE edge_id = OLD.id;
+            END;
+            -- A health check, clear or older writer can commit a membership
+            -- deletion without reaching GC. Invalidate in the same statement,
+            -- even for symbols with no overlay. A refresh with a complete
+            -- deletion list restores the marker inside its write transaction.
+            CREATE TRIGGER IF NOT EXISTS branch_symbols_invalidate_orphan_tracking
+            AFTER DELETE ON branch_symbols
+            BEGIN
+                DELETE FROM metadata WHERE key = 'callGraph.orphansTracked';
             END;
             DROP TRIGGER IF EXISTS branch_call_edges_member_deleted;
             "#,

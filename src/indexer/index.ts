@@ -2202,26 +2202,6 @@ export class Indexer {
     return removed;
   }
 
-  /**
-   * Deletes the symbols and call edges a refresh orphaned. When every earlier
-   * orphan is known to be gone, that is the removed symbols no branch holds,
-   * found from their own rows. Otherwise, the first time and after an
-   * interrupted prune or a seed fallback, both global GCs scan every symbol
-   * and call edge, and record that only named orphans remain.
-   */
-  private collectRefreshOrphanCallGraph(database: Database, removedSymbolIds: string[]): void {
-    if (
-      database.getMetadata(CALL_GRAPH_ORPHANS_TRACKED_KEY) === "1"
-      && database.getMetadata(BRANCH_PRUNE_ORPHAN_GC_PENDING_KEY) === null
-    ) {
-      database.gcOrphanSymbolsAmong(removedSymbolIds);
-      return;
-    }
-    database.gcOrphanSymbols();
-    database.gcOrphanCallEdges();
-    database.setMetadata(CALL_GRAPH_ORPHANS_TRACKED_KEY, "1");
-  }
-
   private replaceBranchCatalog(
     store: VectorStore | null,
     invertedIndex: InvertedIndex,
@@ -2238,6 +2218,11 @@ export class Indexer {
       (removed) => database.deleteBranchChunksForBranch(branchCatalogKey, removed),
       (added) => database.addChunksToBranchBatch(branchCatalogKey, added),
     );
+    // A membership delete invalidates tracking, including in an interrupted
+    // health check or older writer. This transaction knows all of its own
+    // removals, so check the marker before deleting any of them.
+    const trackedBeforeDelta = database.getMetadata(CALL_GRAPH_ORPHANS_TRACKED_KEY) === "1"
+      && database.getMetadata(BRANCH_PRUNE_ORPHAN_GC_PENDING_KEY) === null;
     const removedStoredSymbolIds = this.applyBranchMembershipDelta(
       database.getBranchSymbolIds(branchCatalogKey),
       currentSymbolIds,
@@ -2265,7 +2250,15 @@ export class Indexer {
     const referencedSymbolIds = new Set(database.getReferencedSymbolIds(removedSymbolCandidates));
     const removableSymbolIds = removedSymbolCandidates.filter((symbolId) => !referencedSymbolIds.has(symbolId));
     database.clearCallEdgeTargetsForSymbols(removableSymbolIds);
-    this.collectRefreshOrphanCallGraph(database, removableSymbolIds);
+    if (trackedBeforeDelta) {
+      database.gcOrphanSymbolsAmong(removableSymbolIds);
+    } else {
+      database.gcOrphanSymbols();
+      database.gcOrphanCallEdges();
+    }
+    if (!trackedBeforeDelta || removedStoredSymbolIds.length > 0) {
+      database.setMetadata(CALL_GRAPH_ORPHANS_TRACKED_KEY, "1");
+    }
     database.gcOrphanEmbeddings();
 
     return removableChunkIds.length > 0;
@@ -3053,6 +3046,7 @@ export class Indexer {
 
     database.gcOrphanCallEdges();
     database.gcOrphanSymbols();
+    database.setMetadata(CALL_GRAPH_ORPHANS_TRACKED_KEY, "1");
     database.gcOrphanEmbeddings();
     database.gcOrphanChunks();
 
@@ -8505,7 +8499,10 @@ export class Indexer {
       const branchKeys = database.getAllBranches().filter((branchKey) => branchKey.startsWith(projectPrefix));
       const chunkIds = Array.from(new Set(branchKeys.flatMap((branchKey) => database.getBranchChunkIds(branchKey))));
       const symbolIds = Array.from(new Set(branchKeys.flatMap((branchKey) => database.getBranchSymbolIds(branchKey))));
-      for (const branchKey of branchKeys) database.clearBranch(branchKey);
+      for (const branchKey of branchKeys) {
+        database.clearBranch(branchKey);
+        database.clearBranchSymbols(branchKey);
+      }
       const referencedChunkIds = new Set(database.getReferencedChunkIds(chunkIds));
       const removableChunkIds = chunkIds.filter((chunkId) => !referencedChunkIds.has(chunkId));
       for (const chunkId of removableChunkIds) invertedIndex.removeChunk(chunkId);
@@ -8515,6 +8512,7 @@ export class Indexer {
       database.clearCallEdgeTargetsForSymbols(removableSymbolIds);
       database.gcOrphanSymbols();
       database.gcOrphanCallEdges();
+      database.setMetadata(CALL_GRAPH_ORPHANS_TRACKED_KEY, "1");
       database.gcOrphanChunks();
       this.deleteBranchCommitMetadata(database, branchKeys);
       this.clearScopedFileHashCache(roots);
@@ -8995,6 +8993,7 @@ export class Indexer {
       gcOrphanSymbols = database.gcOrphanSymbols();
       throwIfOperationAborted(options.signal);
       gcOrphanCallEdges = database.gcOrphanCallEdges();
+      database.setMetadata(CALL_GRAPH_ORPHANS_TRACKED_KEY, "1");
       throwIfOperationAborted(options.signal);
       // Repairs branch call-edge rows orphaned before the delete triggers queued them.
       database.gcUnreachableBranchCallEdges();

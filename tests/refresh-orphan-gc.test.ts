@@ -141,6 +141,80 @@ describe("refresh orphan collection", () => {
     expect(leftForGlobalGc()).toBe(0);
   });
 
+  it("does not return a deleted definition after a cancelled health check and refresh", async () => {
+    await createIndexer().index();
+    await closeAll();
+    const goneIds = symbolIds("gone.ts");
+    expect(goneIds.length).toBeGreaterThan(0);
+    fs.rmSync(path.join(tempDir, "gone.ts"));
+    const controller = new AbortController();
+    const remove = Database.prototype.deleteBranchSymbolsForBranch;
+    const deletion = vi.spyOn(Database.prototype, "deleteBranchSymbolsForBranch")
+      .mockImplementation(function (this: Database, ...args: Parameters<typeof remove>) {
+        const result = remove.apply(this, args);
+        controller.abort();
+        return result;
+      });
+    await expect(createIndexer().healthCheck({ signal: controller.signal })).rejects.toThrow(/cancel|abort/i);
+    deletion.mockRestore();
+    await closeAll();
+    expect(symbolIds("gone.ts")).toEqual(goneIds);
+
+    const gc = spyGc();
+    const reader = createIndexer();
+    await reader.index();
+    const matches = await reader.search("goneCaller", 10, { definitionIntent: true });
+    expect(matches.map((hit) => path.basename(hit.filePath))).not.toContain("gone.ts");
+    expect(symbolIds("gone.ts")).toEqual([]);
+    expect(edgesFrom(goneIds)).toBe(0);
+    expect(gc.symbols).toHaveBeenCalledTimes(1);
+    expect(gc.callEdges).toHaveBeenCalledTimes(1);
+    expect(metadata(CALL_GRAPH_ORPHANS_TRACKED_KEY)).toBe("1");
+    await reader.index();
+    expect(gc.among).toHaveBeenCalledTimes(1);
+  });
+
+  it("tracks membership loss even for a writer unaware of incremental GC", async () => {
+    await createIndexer().index();
+    await closeAll();
+    // A previous release has the current overlay schema but no tracking trigger.
+    sql(`DROP TRIGGER branch_symbols_invalidate_orphan_tracking;
+         DELETE FROM metadata WHERE key = '${CALL_GRAPH_ORPHANS_TRACKED_KEY}';`);
+    const before = symbolIds("gone.ts");
+    const version = (): number => query<{ schema_version: number }>("PRAGMA schema_version")[0].schema_version;
+    const legacy = version();
+    await createIndexer().index();
+    await closeAll();
+    expect(symbolIds("gone.ts")).toEqual(before);
+    const updated = version();
+    expect(updated).toBeGreaterThan(legacy);
+    new Database(dbPath).close();
+    expect(version()).toBe(updated);
+    const deletion = "DELETE FROM branch_symbols WHERE symbol_id IN (SELECT id FROM symbols WHERE file_path LIKE '%gone.ts')";
+    sql(`BEGIN; ${deletion}; ROLLBACK;`);
+    expect(metadata(CALL_GRAPH_ORPHANS_TRACKED_KEY)).toBe("1");
+    sql(deletion);
+    expect(metadata(CALL_GRAPH_ORPHANS_TRACKED_KEY)).toBeUndefined();
+    fs.rmSync(path.join(tempDir, "gone.ts"));
+    const gc = spyGc();
+    await createIndexer().index();
+    expect(gc.symbols).toHaveBeenCalledTimes(1);
+    expect(symbolIds("gone.ts")).toEqual([]);
+  });
+
+  it("resumes bounded collection immediately after a completed health check", async () => {
+    const indexer = createIndexer();
+    await indexer.index();
+    fs.rmSync(path.join(tempDir, "gone.ts"));
+    await indexer.healthCheck();
+    expect(symbolIds("gone.ts")).toEqual([]);
+    expect(metadata(CALL_GRAPH_ORPHANS_TRACKED_KEY)).toBe("1");
+    const gc = spyGc();
+    await indexer.index();
+    expect(gc.among).toHaveBeenCalledTimes(1);
+    expect(gc.symbols).not.toHaveBeenCalled();
+  });
+
   it("runs the global passes when orphans are not known to be tracked", async () => {
     await createIndexer().index();
     await closeAll();

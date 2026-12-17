@@ -551,7 +551,16 @@ describe("provider-free structural indexing", () => {
       expect((await second.search("betaNeedle", 10)).length).toBeGreaterThan(0);
       expect(await second.search("alphaNeedle", 10)).toEqual([]);
       await second.forceIndex();
+      expect((await second.search("betaOnly", 10)).length).toBeGreaterThan(0);
+      await second.clearIndex();
       await second.close();
+      const database = new Database(path.join(indexRoot, "structural", "codebase.db"));
+      try {
+        expect(database.getSymbolsByName("alphaOnly")).toHaveLength(1);
+        expect(database.getSymbolsByName("betaOnly")).toEqual([]);
+      } finally {
+        database.close();
+      }
       const firstAfterForce = new Indexer(projectDir, globalConfig, "jcode", runtime);
       indexers.push(firstAfterForce);
       expect((await firstAfterForce.search("alphaNeedle", 10)).length).toBeGreaterThan(0);

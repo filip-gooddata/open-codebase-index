@@ -1,0 +1,35 @@
+.claude-plugin/marketplace.json
+  s_52203834ae8b9a::t_13649bb7192a95 13
+.claude-plugin/plugin.json
+  s_52203834ae8b9a::t_93f6ceab0679bd 3,37,43
+.codex-plugin/plugin.json
+  s_52203834ae8b9a::t_c0d000ab41a38b 3
+.mcp.json
+  s_52203834ae8b9a::t_3d7e41a5e9e05d 7,15
+CHANGELOG.md
+  s_52203834ae8b9a::t_ececdda068dd84 10-13,19-22
+commands/index.md
+  s_52203834ae8b9a::t_03075e500b50d0 36
+commands/status.md
+  s_52203834ae8b9a::t_dba01ca29d0536 26
+package-lock.json
+  s_52203834ae8b9a::t_c01a41fbee6099 3,9
+package.json
+  s_52203834ae8b9a::t_48f1ffdfed587b 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d2774d10239a34637bf701750178ad28f1c2ca6c",
+  "prompts": {},
+  "sessions": {
+    "s_52203834ae8b9a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a273d5-b4c5-70a2-b4fb-f4bafaf1785e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

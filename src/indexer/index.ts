@@ -37,7 +37,7 @@ import {
   estimateTokens,
 } from "../native/index.js";
 import type { ParsedFile, SymbolData, CallEdgeData, PathHopData, ReachabilityData, CommunityData, CommunityCouplingData, CentralityData } from "../native/index.js";
-import { getBranchOrDefault, getBaseBranch, isGitRepo } from "../git/index.js";
+import { getBranchOrDefault, getBaseBranch, getHeadPath, isGitRepo } from "../git/index.js";
 import { isFullGitCommit, resolveLocalGitCommit, withMaterializedBranch } from "../git/branch-materialization.js";
 import { runGit } from "../git/branch-resolution.js";
 import type { HostMode } from "../config/host.js";
@@ -4443,6 +4443,27 @@ export class Indexer {
       database: `${this.getReaderFileFingerprint(databasePath)}|${this.getReaderFileFingerprint(`${databasePath}-wal`)}`,
       databaseIdentity: this.getReaderFileFingerprint(databasePath, true),
     };
+  }
+
+  /**
+   * A cheap identity of what getIndexFreshness compares source against: the published
+   * artifacts, the file hash cache, failed batches and the checked-out HEAD. It changes
+   * whenever a writer publishes, so a caller waiting for a publication can skip a full
+   * source scan while it is unchanged. Edits to source files do not change it.
+   */
+  getPublicationSignature(): string {
+    let artifacts: string;
+    try {
+      artifacts = Object.values(this.captureReaderArtifactFingerprint()).join("|");
+    } catch (error: unknown) {
+      artifacts = `unavailable:${getErrorMessage(error)}`;
+    }
+    return [
+      artifacts,
+      this.getReaderFileFingerprint(this.fileHashCachePath),
+      this.getReaderFileFingerprint(this.failedBatchesPath),
+      this.getReaderFileFingerprint(getHeadPath(this.materializedProjectRoot)),
+    ].join("|");
   }
 
   private refreshReaderArtifacts(): void {

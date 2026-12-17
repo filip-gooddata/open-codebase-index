@@ -84,7 +84,7 @@ export interface AutoIndexStopResult {
 type CoordinatedIndexer = Pick<
   Indexer,
   "forceIndex" | "getStatus" | "index"
-> & Partial<Pick<Indexer, "getIndexFreshness">>;
+> & Partial<Pick<Indexer, "getIndexFreshness" | "getPublicationSignature">>;
 
 interface AutoIndexRegistration {
   backgroundIndexingPolicy: BackgroundIndexingPolicy | null;
@@ -117,6 +117,13 @@ interface RetrievalActivitySubscriber {
 }
 
 const MAX_RETRY_DELAY_MS = 10_000;
+/** How often a wait for another session's publication looks at the cheap publication signature. */
+const PUBLICATION_POLL_MS = 250;
+/** Gaps between full freshness checks while the publication signature is unchanged double from base to max. */
+const FRESHNESS_RECHECK_BASE_MS = 2_000;
+const FRESHNESS_RECHECK_MAX_MS = 30_000;
+/** Least gap after a full freshness check before a changed signature prompts the next one. */
+const FRESHNESS_RECHECK_MIN_GAP_MS = 500;
 const SHUTDOWN_WAIT_MS = 2_000;
 const coordinators = new Map<string, AutoIndexCoordinator>();
 const coordinatorKeysByProject = new Map<string, string>();
@@ -1142,26 +1149,35 @@ async function waitForAutoIndexForRetrievalFromCoordinator(
     };
   }
 
+  let initialReadiness: SearchReadiness | undefined;
   try {
     const readiness = await getSearchReadiness(coordinator, control);
     if (readiness.searchable) {
       return { ready: true };
     }
     if (readiness.blocked) return unavailableSnapshotResult(readiness);
+    initialReadiness = readiness;
   } catch {
     throwIfOperationAborted(control?.signal);
     // The coordinator reports a sanitized actionable failure below.
   }
 
+  let publishedReadiness: SearchReadiness | undefined;
   const job = startRetrievalRefresh(projectRoot, host, coordinator);
   if (job) {
     await withTimeout(job, coordinator.getWaitMs());
   } else if (isBackgroundWorkerManaged(projectRoot, host)) {
-    await waitForPublishedSnapshot(coordinator, coordinator.getWaitMs(), control);
+    publishedReadiness = await waitForPublishedSnapshot(
+      coordinator,
+      coordinator.getWaitMs(),
+      control,
+      initialReadiness,
+    );
   }
 
   try {
-    const readiness = await getSearchReadiness(coordinator, control);
+    // A wait that ended on a fresh check needs no second full scan.
+    const readiness = publishedReadiness ?? await getSearchReadiness(coordinator, control);
     if (readiness.searchable) return { ready: true };
     if (readiness.blocked) return unavailableSnapshotResult(readiness);
   } catch {
@@ -1233,7 +1249,7 @@ export async function resetAutoIndexCoordinatorsForTests(): Promise<void> {
   coordinatorReplacementBarriers.clear();
 }
 
-interface SearchReadiness {
+export interface SearchReadiness {
   blocked: boolean;
   reason?: string;
   searchable: boolean;
@@ -1241,6 +1257,8 @@ interface SearchReadiness {
   integrity?: IndexIntegrityIssue;
   /** The read issues behind an unreadable store. */
   message?: string;
+  /** The publication signature taken before this check began, when the indexer offers one. */
+  publicationSignature?: string;
 }
 
 async function getSearchReadiness(
@@ -1250,6 +1268,8 @@ async function getSearchReadiness(
   throwIfOperationAborted(control?.signal);
   const indexer = coordinator.getIndexer();
   if (indexer.getIndexFreshness) {
+    // Taken first, so a publication that lands during the scan still changes it.
+    const publicationSignature = readPublicationSignature(indexer);
     const freshness = await indexer.getIndexFreshness({
       signal: control?.signal,
       setPhase: control?.setPhase,
@@ -1269,6 +1289,7 @@ async function getSearchReadiness(
       searchable,
       integrity: freshness.integrity,
       message: freshness.message,
+      publicationSignature,
     };
   }
   const indexed = (await indexer.getStatus()).indexed;
@@ -1309,24 +1330,72 @@ function startRetrievalRefresh(
   return coordinator.start("retrieval") ?? coordinator.currentJob();
 }
 
+function readPublicationSignature(indexer: CoordinatedIndexer): string | undefined {
+  try {
+    return indexer.getPublicationSignature?.();
+  } catch {
+    // Without a signature the wait falls back to its throttled full checks.
+    return undefined;
+  }
+}
+
+/**
+ * Waits until another session publishes a searchable snapshot, a broken vector index
+ * makes waiting pointless, or the wait runs out. A full freshness check scans every
+ * source file, so while the cheap publication signature stays unchanged it runs only
+ * on a backoff. A changed signature prompts the next check once it holds still for a
+ * poll, so a writer still busy does not set off a scan on every write. Only a full
+ * check can report the index as searchable. Returns the check that ended the wait, if any.
+ */
 export async function waitForPublishedSnapshot(
   coordinator: Pick<AutoIndexCoordinator, "getIndexer">,
   waitMs: number,
   control?: Pick<OperationControl, "heartbeat" | "reportProgress" | "setPhase" | "signal">,
-): Promise<void> {
+  initial?: SearchReadiness,
+): Promise<SearchReadiness | undefined> {
   const startedAt = Date.now();
   const deadline = startedAt + waitMs;
+  let last = initial;
+  let recheckDelay = FRESHNESS_RECHECK_BASE_MS;
+  let lastCheckEndedAt = startedAt;
+  let lastCheckDuration = 0;
+  let nextFallbackCheckAt = startedAt + recheckDelay;
+  let previousSignature: string | undefined;
   while (Date.now() < deadline) {
     throwIfOperationAborted(control?.signal);
-    const readiness = await getSearchReadiness(coordinator, control);
-    // No index run publishes over a broken vector index, so there is nothing to wait for.
-    if (readiness.searchable || readiness.integrity) return;
+    const indexer = coordinator.getIndexer();
+    const checkedAt = Date.now();
+    const signature = last && indexer.getIndexFreshness ? readPublicationSignature(indexer) : undefined;
+    const due = !last
+      || !indexer.getIndexFreshness
+      || checkedAt >= nextFallbackCheckAt
+      || (
+        signature !== undefined
+        && signature !== last.publicationSignature
+        && signature === previousSignature
+        && checkedAt >= lastCheckEndedAt + Math.max(FRESHNESS_RECHECK_MIN_GAP_MS, lastCheckDuration)
+      );
+    previousSignature = signature;
+    if (due) {
+      const readiness = await getSearchReadiness(coordinator, control);
+      // No index run publishes over a broken vector index, so there is nothing to wait for.
+      if (readiness.searchable || readiness.integrity) return readiness;
+      if (last) recheckDelay = Math.min(FRESHNESS_RECHECK_MAX_MS, recheckDelay * 2);
+      last = readiness;
+      lastCheckEndedAt = Date.now();
+      lastCheckDuration = lastCheckEndedAt - checkedAt;
+      // A slow scan spaces the next one out so waiting never scans more than it idles.
+      nextFallbackCheckAt = lastCheckEndedAt + Math.max(recheckDelay, lastCheckDuration);
+    } else {
+      await control?.heartbeat?.();
+    }
     await control?.reportProgress?.(Math.floor(((Date.now() - startedAt) / waitMs) * 99));
     await raceWithOperationSignal(
-      new Promise<void>((resolve) => setTimeout(resolve, Math.min(250, deadline - Date.now()))),
+      new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, Math.min(PUBLICATION_POLL_MS, deadline - Date.now())))),
       control?.signal,
     );
   }
+  return undefined;
 }
 
 export function isAutoIndexBusy(projectRoot: string, host: HostMode): boolean {

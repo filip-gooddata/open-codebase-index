@@ -4416,14 +4416,16 @@ export class Indexer {
     return "Index database could not be read. Run index_codebase normally to apply a compatible schema upgrade after the active writer finishes. If status reports a legacy absolute-path storage mismatch, use force=true for that separate rebuild; otherwise repair the database if migration fails.";
   }
 
-  private getReaderFileFingerprint(filePath: string, identityOnly = false): string {
+  private getReaderFileFingerprint(filePath: string, kind: "file" | "identity" | "wal" = "file"): string {
     try {
-      const stats = statSync(filePath);
-      if (identityOnly) {
+      const stats = statSync(filePath, { throwIfNoEntry: false });
+      // The first reader can create an empty WAL without changing the database.
+      if (!stats || (kind === "wal" && stats.size === 0)) return "absent";
+      if (kind === "identity") {
         return `${stats.dev}:${stats.ino}`;
       }
       return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeMs}:${stats.ctimeMs}`;
-    } catch (error) {
+    } catch (error: unknown) {
       return `unavailable:${getErrorMessage(error)}`;
     }
   }
@@ -4440,8 +4442,8 @@ export class Indexer {
         : publication.identity,
       keyword: this.getReaderFileFingerprint(path.join(this.indexPath, "inverted-index.json")),
       structuralGeneration: this.getReaderFileFingerprint(this.getStructuralGenerationPath()),
-      database: `${this.getReaderFileFingerprint(databasePath)}|${this.getReaderFileFingerprint(`${databasePath}-wal`)}`,
-      databaseIdentity: this.getReaderFileFingerprint(databasePath, true),
+      database: `${this.getReaderFileFingerprint(databasePath)}|${this.getReaderFileFingerprint(`${databasePath}-wal`, "wal")}`,
+      databaseIdentity: this.getReaderFileFingerprint(databasePath, "identity"),
     };
   }
 

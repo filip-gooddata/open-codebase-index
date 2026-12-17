@@ -76,6 +76,35 @@ describe("Indexer.getPublicationSignature", () => {
     expect(reader.getPublicationSignature()).not.toBe(before);
   });
 
+  it("does not mistake the first reader's empty SQLite log for a publication", async () => {
+    const writer = open();
+    await writer.index();
+    await writer.close();
+    indexers.pop();
+    const reader = open();
+    const before = reader.getPublicationSignature();
+    expect(await reader.getIndexFreshness()).toMatchObject({ current: true });
+    expect(reader.getPublicationSignature()).toBe(before);
+  });
+
+  it("distinguishes writes to the SQLite log from opening or removing an empty log", () => {
+    const reader = open();
+    const wal = path.join(indexPath, "structural", "codebase.db-wal");
+    fs.mkdirSync(path.dirname(wal), { recursive: true });
+    const before = reader.getPublicationSignature();
+    fs.writeFileSync(wal, "");
+    expect(reader.getPublicationSignature()).toBe(before);
+    fs.appendFileSync(wal, "frame");
+    const published = reader.getPublicationSignature();
+    expect(published).not.toBe(before);
+    fs.appendFileSync(wal, "another frame");
+    expect(reader.getPublicationSignature()).not.toBe(published);
+    fs.truncateSync(wal);
+    expect(reader.getPublicationSignature()).toBe(before);
+    fs.unlinkSync(wal);
+    expect(reader.getPublicationSignature()).toBe(before);
+  });
+
   it("is stable before any index exists", () => {
     const reader = open();
     expect(reader.getPublicationSignature()).toBe(reader.getPublicationSignature());

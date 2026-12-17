@@ -106,6 +106,13 @@ struct LoadedPublication {
     stored: StoredMetadata,
 }
 
+/// What a compaction removed and kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompactionStats {
+    pub removed: usize,
+    pub retained: usize,
+}
+
 /// A complete generation on disk that no pointer names yet.
 pub struct StagedGeneration {
     pub manifest: PublicationManifest,
@@ -567,6 +574,75 @@ impl VectorStoreInner {
         } else {
             Ok(false)
         }
+    }
+
+    /// Drops `keys` from the in-memory store by building a new graph from the
+    /// vectors it already holds for every other key. IDs, metadata and the next
+    /// ID stay as they were, and native removal is never used, so the result
+    /// saves in the same format as a store built from scratch. The store changes
+    /// only once the new graph is complete and checked: a failure leaves it as
+    /// it was. Nothing is published; the caller saves.
+    pub fn compact_excluding(&mut self, keys: &[String]) -> Result<CompactionStats> {
+        let excluded: HashSet<&str> = keys
+            .iter()
+            .map(String::as_str)
+            .filter(|key| self.stored.key_to_id.contains_key(*key))
+            .collect();
+        if excluded.is_empty() {
+            return Ok(CompactionStats {
+                removed: 0,
+                retained: self.count(),
+            });
+        }
+        self.validate_structure()?;
+
+        let mut retained_ids: Vec<u64> = self
+            .stored
+            .id_to_key
+            .iter()
+            .filter(|(_, key)| !excluded.contains(key.as_str()))
+            .map(|(&id, _)| id)
+            .collect();
+        retained_ids.sort_unstable();
+
+        let index = create_vector_index(self.dimensions)?;
+        index.reserve(retained_ids.len().max(1))?;
+        // Graph construction depends on insertion order. Concurrent adds
+        // left some keys unreachable even for a query with their own vector.
+        let mut vector = vec![0f32; self.dimensions];
+        for &id in &retained_ids {
+            let found = self.index.get(id, &mut vector)?;
+            if found != 1 {
+                return Err(anyhow!(
+                    "Vector compaction found {} vectors for ID {}",
+                    found,
+                    id
+                ));
+            }
+            index.add(id, &vector)?;
+        }
+
+        if index.size() != retained_ids.len() {
+            return Err(anyhow!(
+                "Vector compaction built {} vectors for {} retained keys",
+                index.size(),
+                retained_ids.len()
+            ));
+        }
+
+        let removed = excluded.len();
+        let excluded: Vec<String> = excluded.into_iter().map(str::to_string).collect();
+        for key in &excluded {
+            if let Some(id) = self.stored.key_to_id.remove(key) {
+                self.stored.id_to_key.remove(&id);
+            }
+            self.stored.metadata.remove(key);
+        }
+        self.index = index;
+        Ok(CompactionStats {
+            removed,
+            retained: retained_ids.len(),
+        })
     }
 
     /// Publishes the in-memory store as a new generation: stages the complete
@@ -1513,6 +1589,248 @@ mod tests {
             .integrity_failure()
             .cloned()
             .expect("the load should report a broken artifact")
+    }
+
+    fn unit_vector(dimensions: usize, seed: u64) -> Vec<f32> {
+        let mut state = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let mut vector: Vec<f32> = (0..dimensions)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                ((state >> 33) as f32 / (1u64 << 31) as f32) - 0.5
+            })
+            .collect();
+        let norm = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
+        vector.iter_mut().for_each(|value| *value /= norm);
+        vector
+    }
+
+    fn filled_store(dir: &Path, dimensions: usize, count: u64) -> VectorStoreInner {
+        let mut store = VectorStoreInner::new(dir.join("vectors"), dimensions).unwrap();
+        for i in 0..count {
+            store
+                .add(
+                    &format!("k{i}"),
+                    &unit_vector(dimensions, i),
+                    &format!("m{i}"),
+                )
+                .unwrap();
+        }
+        store
+    }
+
+    fn stored_vector(store: &VectorStoreInner, key: &str) -> Vec<f32> {
+        let id = store.stored.key_to_id[key];
+        let mut vector = vec![0f32; store.dimensions];
+        assert_eq!(store.index.get(id, &mut vector).unwrap(), 1);
+        vector
+    }
+
+    #[test]
+    fn compaction_drops_the_keys_and_keeps_every_other_vector_id_and_metadata() {
+        let dir = tempdir().unwrap();
+        let mut store = filled_store(dir.path(), 16, 50);
+        let ids_before = store.stored.key_to_id.clone();
+        let next_id_before = store.stored.next_id;
+        let vectors_before: HashMap<String, Vec<f32>> = (0..50)
+            .map(|i| format!("k{i}"))
+            .map(|key| (key.clone(), stored_vector(&store, &key)))
+            .collect();
+
+        let stats = store
+            .compact_excluding(&["k3".to_string(), "k7".to_string(), "absent".to_string()])
+            .unwrap();
+
+        assert_eq!(
+            stats,
+            CompactionStats {
+                removed: 2,
+                retained: 48
+            }
+        );
+        assert_eq!(store.count(), 48);
+        assert_eq!(store.index.size(), 48);
+        assert_eq!(store.stored.next_id, next_id_before);
+        store.validate_structure().unwrap();
+        for (key, id) in &ids_before {
+            if key == "k3" || key == "k7" {
+                assert!(!store.stored.key_to_id.contains_key(key));
+                assert!(!store.stored.metadata.contains_key(key));
+                assert!(!store.index.contains(*id));
+                continue;
+            }
+            assert_eq!(store.stored.key_to_id.get(key), Some(id));
+            assert_eq!(
+                store.get_metadata(key).as_deref(),
+                Some(&format!("m{}", &key[1..])[..])
+            );
+            assert_eq!(stored_vector(&store, key), vectors_before[key]);
+        }
+        for key in ["k3", "k7"] {
+            let hits = store.search(&vectors_before[key], 50).unwrap();
+            assert_eq!(hits.len(), 48);
+            assert!(hits.iter().all(|hit| hit.id != "k3" && hit.id != "k7"));
+            let filtered = store
+                .search_filtered(
+                    &vectors_before[key],
+                    5,
+                    &[key.to_string(), "k1".to_string()],
+                )
+                .unwrap();
+            assert_eq!(
+                filtered
+                    .iter()
+                    .map(|hit| hit.id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["k1"]
+            );
+        }
+    }
+
+    #[test]
+    fn compaction_of_keys_the_store_lacks_changes_nothing() {
+        let dir = tempdir().unwrap();
+        let mut store = filled_store(dir.path(), 8, 5);
+        let binding = VectorStoreInner::metadata_binding(&store.stored);
+        let stats = store.compact_excluding(&["missing".to_string()]).unwrap();
+        assert_eq!(
+            stats,
+            CompactionStats {
+                removed: 0,
+                retained: 5
+            }
+        );
+        assert_eq!(VectorStoreInner::metadata_binding(&store.stored), binding);
+        assert_eq!(store.compact_excluding(&[]).unwrap().removed, 0);
+    }
+
+    #[test]
+    fn a_compacted_store_publishes_and_reloads_strictly_and_as_a_legacy_pair() {
+        let dir = tempdir().unwrap();
+        let mut store = filled_store(dir.path(), 8, 20);
+        store.save().unwrap();
+        store
+            .compact_excluding(&["k0".to_string(), "k19".to_string()])
+            .unwrap();
+        store.save().unwrap();
+
+        let mut reader = store_at_dimensions(dir.path(), 8);
+        reader.load_strict().unwrap();
+        assert_eq!(reader.count(), 18);
+        assert_eq!(reader.index.size(), 18);
+        assert!(reader.get_metadata("k0").is_none());
+        assert_eq!(stored_vector(&reader, "k5"), stored_vector(&store, "k5"));
+
+        // Releases before generations read the generation's two files as a pair.
+        let legacy = tempdir().unwrap();
+        fs::copy(
+            current_generation_file(dir.path(), "vectors"),
+            legacy.path().join("vectors"),
+        )
+        .unwrap();
+        fs::copy(
+            current_generation_file(dir.path(), "vectors.meta.json"),
+            legacy.path().join("vectors.meta.json"),
+        )
+        .unwrap();
+        let mut legacy_reader = store_at_dimensions(legacy.path(), 8);
+        legacy_reader.load_strict().unwrap();
+        assert_eq!(legacy_reader.count(), 18);
+    }
+
+    fn store_at_dimensions(dir: &Path, dimensions: usize) -> VectorStoreInner {
+        VectorStoreInner::new(dir.join("vectors"), dimensions).unwrap()
+    }
+
+    #[test]
+    fn a_key_compacted_away_can_return_with_a_new_vector() {
+        let dir = tempdir().unwrap();
+        let mut store = filled_store(dir.path(), 8, 10);
+        let old_id = store.stored.key_to_id["k4"];
+        store.compact_excluding(&["k4".to_string()]).unwrap();
+
+        let returned = unit_vector(8, 999);
+        store.add("k4", &returned, "back").unwrap();
+        let new_id = store.stored.key_to_id["k4"];
+        assert!(new_id > old_id);
+        assert_eq!(store.get_metadata("k4").as_deref(), Some("back"));
+        assert_eq!(store.search(&returned, 1).unwrap()[0].id, "k4");
+        store.save().unwrap();
+
+        let mut reader = store_at_dimensions(dir.path(), 8);
+        reader.load_strict().unwrap();
+        assert_eq!(reader.count(), 10);
+        assert_eq!(reader.search(&returned, 1).unwrap()[0].id, "k4");
+        assert!(!reader.index.contains(old_id));
+    }
+
+    #[test]
+    fn compaction_drops_the_slots_overwritten_keys_left_behind() {
+        let dir = tempdir().unwrap();
+        let mut store = filled_store(dir.path(), 8, 10);
+        store.add("k2", &unit_vector(8, 77), "again").unwrap();
+        store.compact_excluding(&["k9".to_string()]).unwrap();
+        assert_eq!(store.index.size(), 9);
+        store.validate_structure().unwrap();
+        store.save().unwrap();
+        let mut reader = store_at_dimensions(dir.path(), 8);
+        reader.load_strict().unwrap();
+        assert_eq!(reader.count(), 9);
+        assert_eq!(reader.get_metadata("k2").as_deref(), Some("again"));
+    }
+
+    #[test]
+    fn a_failed_compaction_leaves_the_store_as_it_was() {
+        let dir = tempdir().unwrap();
+        let mut store = filled_store(dir.path(), 8, 6);
+        // A key whose vector the index lacks makes the store inconsistent.
+        store.stored.id_to_key.insert(1000, "ghost".to_string());
+        store.stored.key_to_id.insert("ghost".to_string(), 1000);
+        store
+            .stored
+            .metadata
+            .insert("ghost".to_string(), "g".to_string());
+        store.stored.next_id = 1001;
+        let binding = VectorStoreInner::metadata_binding(&store.stored);
+        let size = store.index.size();
+
+        assert!(store.compact_excluding(&["k1".to_string()]).is_err());
+        assert_eq!(VectorStoreInner::metadata_binding(&store.stored), binding);
+        assert_eq!(store.index.size(), size);
+        assert!(store.get_metadata("k1").is_some());
+    }
+
+    #[test]
+    fn a_large_compaction_keeps_every_retained_vector() {
+        let dir = tempdir().unwrap();
+        let count = 4596_u64;
+        let mut store = filled_store(dir.path(), 8, count);
+        let excluded: Vec<String> = (0..count).step_by(97).map(|i| format!("k{i}")).collect();
+        let kept_before: Vec<Vec<f32>> = (1..count)
+            .step_by(13)
+            .map(|i| stored_vector(&store, &format!("k{i}")))
+            .collect();
+        let stats = store.compact_excluding(&excluded).unwrap();
+        assert_eq!(stats.removed, excluded.len());
+        assert_eq!(store.index.size(), count as usize - excluded.len());
+        store.validate_structure().unwrap();
+        let kept_after: Vec<Vec<f32>> = (1..count)
+            .step_by(13)
+            .map(|i| format!("k{i}"))
+            .map(|key| {
+                if store.stored.key_to_id.contains_key(&key) {
+                    stored_vector(&store, &key)
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
+        for (before, after) in kept_before.iter().zip(&kept_after) {
+            assert!(after.is_empty() || after == before);
+        }
     }
 
     #[test]

@@ -204,6 +204,11 @@ export class Database {
     return this.inner.deleteBranchChunksForBranch(branch, chunkIds);
   }
 
+  getAllChunkIds(): string[] {
+    this.throwIfClosed();
+    return this.inner.getAllChunkIds();
+  }
+
   getBranchChunkIds(branch: string): string[] {
     this.throwIfClosed();
     return this.inner.getBranchChunkIds(branch);
@@ -450,6 +455,17 @@ export class Database {
   gcOrphanSymbols(): number {
     this.throwIfClosed();
     return this.inner.gcOrphanSymbols();
+  }
+
+  /**
+   * Deletes the given symbols that no branch holds, with their call edges and
+   * those edges' branch targets, reading only their rows, then drains the
+   * queued branch call-edge rows. Unlike `gcOrphanSymbols` it finds no orphan
+   * the caller did not name.
+   */
+  gcOrphanSymbolsAmong(symbolIds: string[]): number {
+    this.throwIfClosed();
+    return this.inner.gcOrphanSymbolsAmong(symbolIds);
   }
 
   gcOrphanCallEdges(): number {

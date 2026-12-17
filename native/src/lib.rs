@@ -171,6 +171,12 @@ pub struct VectorIntegrityFailure {
     pub detail: String,
 }
 
+#[napi(object)]
+pub struct VectorCompactionStats {
+    pub removed: u32,
+    pub retained: u32,
+}
+
 #[napi]
 pub struct VectorStore {
     inner: store::VectorStoreInner,
@@ -234,6 +240,19 @@ impl VectorStore {
     pub fn remove(&mut self, id: String) -> Result<bool> {
         self.inner
             .remove(&id)
+            .map_err(|e| Error::from_reason(e.to_string()))
+    }
+
+    /// Drops the keys from the in-memory store without native removal; the
+    /// store is unchanged when it fails and nothing is published until a save.
+    #[napi]
+    pub fn compact_excluding(&mut self, ids: Vec<String>) -> Result<VectorCompactionStats> {
+        self.inner
+            .compact_excluding(&ids)
+            .map(|stats| VectorCompactionStats {
+                removed: stats.removed as u32,
+                retained: stats.retained as u32,
+            })
             .map_err(|e| Error::from_reason(e.to_string()))
     }
 

@@ -1258,9 +1258,21 @@ pub fn clear_call_edge_targets_for_symbols(
         );
         total += conn.execute(&sql, rusqlite::params_from_iter(chunk.iter()))?;
         if has_overlay {
+            // The target index starts with branch. Seek once per distinct
+            // overlay branch so a small batch avoids a full overlay scan.
+            // A branch can retain queued targets after losing its last member.
             let overlay_sql = format!(
-                "UPDATE branch_call_edges SET to_symbol_id = NULL, is_resolved = 0 WHERE to_symbol_id IN ({})",
-                placeholders
+                r#"
+                WITH RECURSIVE names(branch) AS (
+                    SELECT min(branch) FROM branch_call_edges
+                    UNION ALL
+                    SELECT (SELECT min(branch) FROM branch_call_edges WHERE branch > names.branch)
+                    FROM names WHERE branch IS NOT NULL
+                )
+                UPDATE branch_call_edges SET to_symbol_id = NULL, is_resolved = 0
+                WHERE branch IN (SELECT branch FROM names WHERE branch IS NOT NULL)
+                  AND to_symbol_id IN ({placeholders})
+                "#
             );
             conn.execute(&overlay_sql, rusqlite::params_from_iter(chunk.iter()))?;
         }

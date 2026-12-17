@@ -527,6 +527,13 @@ impl Database {
     }
 
     #[napi]
+    pub fn get_all_chunk_ids(&self) -> Result<Vec<String>> {
+        self.with_conn(|conn| {
+            db::get_all_chunk_ids(conn).map_err(|e| Error::from_reason(e.to_string()))
+        })
+    }
+
+    #[napi]
     pub fn get_branch_chunk_ids(&self, branch: String) -> Result<Vec<String>> {
         self.with_conn(|conn| {
             db::get_branch_chunk_ids(conn, &branch).map_err(|e| Error::from_reason(e.to_string()))
@@ -1176,6 +1183,15 @@ impl Database {
         self.with_conn(|conn| {
             let count =
                 db::gc_orphan_symbols(conn).map_err(|e| Error::from_reason(e.to_string()))?;
+            Ok(count as u32)
+        })
+    }
+
+    #[napi]
+    pub fn gc_orphan_symbols_among(&self, symbol_ids: Vec<String>) -> Result<u32> {
+        self.with_conn(|conn| {
+            let count = db::gc_orphan_symbols_among(conn, &symbol_ids)
+                .map_err(|e| Error::from_reason(e.to_string()))?;
             Ok(count as u32)
         })
     }

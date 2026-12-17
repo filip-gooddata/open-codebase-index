@@ -37,7 +37,7 @@ import {
   estimateTokens,
 } from "../native/index.js";
 import type { ParsedFile, SymbolData, CallEdgeData, PathHopData, ReachabilityData, CommunityData, CommunityCouplingData, CentralityData } from "../native/index.js";
-import { getBranchOrDefault, getBaseBranch, isGitRepo } from "../git/index.js";
+import { getBranchOrDefault, getBaseBranch, getHeadPath, isGitRepo } from "../git/index.js";
 import { isFullGitCommit, resolveLocalGitCommit, withMaterializedBranch } from "../git/branch-materialization.js";
 import { runGit } from "../git/branch-resolution.js";
 import type { HostMode } from "../config/host.js";
@@ -722,6 +722,14 @@ interface ReaderArtifactFingerprint {
 }
 
 const STARTUP_WARNING_METADATA_KEY = "index.startupWarning";
+/**
+ * Set by a refresh after both global symbol and call-edge GCs ran in its
+ * transaction: every orphan symbol or call edge left since was named by the
+ * writer that orphaned it. Refresh then collects only the symbols it removed.
+ * A seed fallback deletes it; releases that do not know it run the global GCs
+ * on every refresh, and the periodic health check runs them too.
+ */
+export const CALL_GRAPH_ORPHANS_TRACKED_KEY = "callGraph.orphansTracked";
 const READER_ARTIFACT_RETRY_INTERVAL_MS = 1_000;
 
 export interface IndexProgress {
@@ -2184,13 +2192,38 @@ export class Indexer {
     target: readonly string[],
     remove: (ids: string[]) => unknown,
     add: (ids: string[]) => unknown,
-  ): void {
+  ): string[] {
     const targetSet = new Set(target);
     const storedSet = new Set(stored);
     const removed = [...storedSet].filter((id) => !targetSet.has(id));
     const added = [...targetSet].filter((id) => !storedSet.has(id));
     if (removed.length > 0) remove(removed);
     if (added.length > 0) add(added);
+    return removed;
+  }
+
+  /**
+   * Vector publication can precede a rolled-back SQLite commit, and pruning
+   * can remove chunks without republishing vectors. Compare the two key sets
+   * once. Only missing vectors owned by this branch need a source lookup.
+   */
+  private compareVectorCatalog(
+    database: Database,
+    vectors: readonly { key: string }[],
+    branchChunkIds: ReadonlySet<string>,
+  ): { uncommitted: Set<string>; missingFiles: Set<string> } {
+    const missingIds = new Set(database.getAllChunkIds());
+    const uncommitted = new Set<string>();
+    for (const { key } of vectors) {
+      if (!missingIds.delete(key)) uncommitted.add(key);
+    }
+    const missingFiles = new Set<string>();
+    for (const id of missingIds) {
+      if (!branchChunkIds.has(id)) continue;
+      const chunk = database.getChunk(id);
+      if (chunk) missingFiles.add(chunk.filePath);
+    }
+    return { uncommitted, missingFiles };
   }
 
   private replaceBranchCatalog(
@@ -2209,7 +2242,12 @@ export class Indexer {
       (removed) => database.deleteBranchChunksForBranch(branchCatalogKey, removed),
       (added) => database.addChunksToBranchBatch(branchCatalogKey, added),
     );
-    this.applyBranchMembershipDelta(
+    // A membership delete invalidates tracking, including in an interrupted
+    // health check or older writer. This transaction knows all of its own
+    // removals, so check the marker before deleting any of them.
+    const trackedBeforeDelta = database.getMetadata(CALL_GRAPH_ORPHANS_TRACKED_KEY) === "1"
+      && database.getMetadata(BRANCH_PRUNE_ORPHAN_GC_PENDING_KEY) === null;
+    const removedStoredSymbolIds = this.applyBranchMembershipDelta(
       database.getBranchSymbolIds(branchCatalogKey),
       currentSymbolIds,
       (removed) => database.deleteBranchSymbolsForBranch(branchCatalogKey, removed),
@@ -2221,7 +2259,7 @@ export class Indexer {
     const referencedChunkIds = new Set(database.getReferencedChunkIds(removedChunkCandidates));
     const removableChunkIds = removedChunkCandidates.filter((chunkId) => !referencedChunkIds.has(chunkId));
     if (removableChunkIds.length > 0) {
-      if (store) this.rebuildVectorStoreExcludingChunkIds(store, database, removableChunkIds);
+      if (store) this.removeChunkVectors(store, database, removableChunkIds, "refresh");
       for (const chunkId of removableChunkIds) {
         invertedIndex.removeChunk(chunkId);
       }
@@ -2229,12 +2267,22 @@ export class Indexer {
     }
 
     const currentSymbolIdSet = new Set(currentSymbolIds);
-    const removedSymbolCandidates = previousSymbolIds.filter((symbolId) => !currentSymbolIdSet.has(symbolId));
+    const removedSymbolCandidates = Array.from(new Set([
+      ...previousSymbolIds.filter((symbolId) => !currentSymbolIdSet.has(symbolId)),
+      ...removedStoredSymbolIds,
+    ]));
     const referencedSymbolIds = new Set(database.getReferencedSymbolIds(removedSymbolCandidates));
     const removableSymbolIds = removedSymbolCandidates.filter((symbolId) => !referencedSymbolIds.has(symbolId));
     database.clearCallEdgeTargetsForSymbols(removableSymbolIds);
-    database.gcOrphanSymbols();
-    database.gcOrphanCallEdges();
+    if (trackedBeforeDelta) {
+      database.gcOrphanSymbolsAmong(removableSymbolIds);
+    } else {
+      database.gcOrphanSymbols();
+      database.gcOrphanCallEdges();
+    }
+    if (!trackedBeforeDelta || removedStoredSymbolIds.length > 0) {
+      database.setMetadata(CALL_GRAPH_ORPHANS_TRACKED_KEY, "1");
+    }
     database.gcOrphanEmbeddings();
 
     return removableChunkIds.length > 0;
@@ -2430,6 +2478,9 @@ export class Indexer {
         ancestor,
         error: getErrorMessage(error),
       });
+      // The cleared members are not named to any later GC, so the next
+      // refresh scans for orphans.
+      database.deleteMetadata(CALL_GRAPH_ORPHANS_TRACKED_KEY);
       database.clearBranch(branchCatalogKey);
       database.clearBranchSymbols(branchCatalogKey);
       database.gcUnreachableBranchCallEdges(branchCatalogKey);
@@ -2988,7 +3039,7 @@ export class Indexer {
     const removableChunkIds = removedChunkIdList.filter((chunkId) => !sharedChunkIds.has(chunkId));
 
     if (removableChunkIds.length > 0) {
-      this.rebuildVectorStoreExcludingChunkIds(store, database, removableChunkIds);
+      this.removeChunkVectors(store, database, removableChunkIds, "maintenance");
       for (const chunkId of removableChunkIds) {
         invertedIndex.removeChunk(chunkId);
       }
@@ -3019,6 +3070,7 @@ export class Indexer {
 
     database.gcOrphanCallEdges();
     database.gcOrphanSymbols();
+    database.setMetadata(CALL_GRAPH_ORPHANS_TRACKED_KEY, "1");
     database.gcOrphanEmbeddings();
     database.gcOrphanChunks();
 
@@ -4416,14 +4468,16 @@ export class Indexer {
     return "Index database could not be read. Run index_codebase normally to apply a compatible schema upgrade after the active writer finishes. If status reports a legacy absolute-path storage mismatch, use force=true for that separate rebuild; otherwise repair the database if migration fails.";
   }
 
-  private getReaderFileFingerprint(filePath: string, identityOnly = false): string {
+  private getReaderFileFingerprint(filePath: string, kind: "file" | "identity" | "wal" = "file"): string {
     try {
-      const stats = statSync(filePath);
-      if (identityOnly) {
+      const stats = statSync(filePath, { throwIfNoEntry: false });
+      // The first reader can create an empty WAL without changing the database.
+      if (!stats || (kind === "wal" && stats.size === 0)) return "absent";
+      if (kind === "identity") {
         return `${stats.dev}:${stats.ino}`;
       }
       return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeMs}:${stats.ctimeMs}`;
-    } catch (error) {
+    } catch (error: unknown) {
       return `unavailable:${getErrorMessage(error)}`;
     }
   }
@@ -4440,9 +4494,30 @@ export class Indexer {
         : publication.identity,
       keyword: this.getReaderFileFingerprint(path.join(this.indexPath, "inverted-index.json")),
       structuralGeneration: this.getReaderFileFingerprint(this.getStructuralGenerationPath()),
-      database: `${this.getReaderFileFingerprint(databasePath)}|${this.getReaderFileFingerprint(`${databasePath}-wal`)}`,
-      databaseIdentity: this.getReaderFileFingerprint(databasePath, true),
+      database: `${this.getReaderFileFingerprint(databasePath)}|${this.getReaderFileFingerprint(`${databasePath}-wal`, "wal")}`,
+      databaseIdentity: this.getReaderFileFingerprint(databasePath, "identity"),
     };
+  }
+
+  /**
+   * A cheap identity of what getIndexFreshness compares source against: the published
+   * artifacts, the file hash cache, failed batches and the checked-out HEAD. It changes
+   * whenever a writer publishes, so a caller waiting for a publication can skip a full
+   * source scan while it is unchanged. Edits to source files do not change it.
+   */
+  getPublicationSignature(): string {
+    let artifacts: string;
+    try {
+      artifacts = Object.values(this.captureReaderArtifactFingerprint()).join("|");
+    } catch (error: unknown) {
+      artifacts = `unavailable:${getErrorMessage(error)}`;
+    }
+    return [
+      artifacts,
+      this.getReaderFileFingerprint(this.fileHashCachePath),
+      this.getReaderFileFingerprint(this.failedBatchesPath),
+      this.getReaderFileFingerprint(getHeadPath(this.materializedProjectRoot)),
+    ].join("|");
   }
 
   private refreshReaderArtifacts(): void {
@@ -5029,14 +5104,36 @@ export class Indexer {
     return null;
   }
 
-  private rebuildVectorStoreExcludingChunkIds(
+  /**
+   * Refreshes reconcile keys up front and publish once after updating their
+   * catalogs, including when compaction falls back to a full SQLite rebuild.
+   * Maintenance reconciles from SQLite here and needs the result immediately.
+   */
+  private removeChunkVectors(
     store: VectorStore,
     database: Database,
-    excludedChunkIds: Iterable<string>
+    excludedChunkIds: Iterable<string>,
+    mode: "refresh" | "maintenance",
   ): void {
     const excludedSet = new Set(excludedChunkIds);
     if (excludedSet.size === 0) {
       return;
+    }
+
+    if (mode === "refresh") {
+      try {
+        const { removed, retained } = store.compactExcluding(Array.from(excludedSet));
+        this.logger.gc("info", "Compacted vector store without native remove", {
+          excludedChunks: excludedSet.size,
+          removedVectors: removed,
+          retainedVectors: retained,
+        });
+        return;
+      } catch (error) {
+        this.logger.gc("warn", "Vector store compaction failed; rebuilding from SQLite", {
+          error: getErrorMessage(error),
+        });
+      }
     }
 
     const retainedEntries = store
@@ -5048,7 +5145,7 @@ export class Indexer {
 
     try {
       // Only the in-memory store is emptied: the published vector index stays
-      // current until the save below replaces it with one rename.
+      // current until the next save replaces it with one rename.
       store.reset();
 
       for (const { key, metadata } of retainedEntries) {
@@ -5069,7 +5166,7 @@ export class Indexer {
         rebuiltCount += 1;
       }
 
-      store.save();
+      if (mode === "maintenance") store.save();
 
       this.logger.gc("info", "Rebuilt vector store to avoid native remove", {
         excludedChunks: excludedSet.size,
@@ -5959,6 +6056,13 @@ export class Indexer {
       });
     }
 
+    const vectorEntries = isStructural ? null : requireLoadedCapability(store, "vector store").getAllMetadata();
+    const vectorDelta = vectorEntries && this.compareVectorCatalog(database, vectorEntries, previousBranchChunkIdSet);
+    // A retry can commit an ID from the interrupted run. Only remove it if
+    // it is still absent after applying this run's membership changes.
+    const cleanupChunkIds = vectorDelta?.uncommitted.size
+      ? [...new Set([...previousBranchChunkIds, ...vectorDelta.uncommitted])]
+      : previousBranchChunkIds;
     const changedFileDescriptors: ChangedFileDescriptor[] = [];
     const changedFilePathSet = new Set<string>();
     const allFileDescriptors = new Map<string, ChangedFileDescriptor>();
@@ -6058,6 +6162,7 @@ export class Indexer {
 
       if (
         cachedHashMatches
+        && !vectorDelta?.missingFiles.has(storedPath)
         && !inMigrationScope
         && !needsCallGraphRefresh
         && !requiresJavaScriptParserUpgrade
@@ -6383,18 +6488,17 @@ export class Indexer {
     const existingChunksByFile = new Map<string, Set<string>>();
     const existingMetadataById = new Map<string, ChunkMetadata>();
     let processedMetadata = 0;
-    const storedMetadataEntries = isStructural
-      ? previousBranchChunkIds.flatMap((chunkId) => {
-          const chunk = database.getChunk(chunkId);
-          return chunk ? [{ key: chunkId, metadata: this.chunkMetadataFromData(chunk) }] : [];
-        })
-      : requireLoadedCapability(store, "vector store").getAllMetadata();
+    const storedMetadataEntries = vectorEntries ?? previousBranchChunkIds.flatMap((chunkId) => {
+      const chunk = database.getChunk(chunkId);
+      return chunk ? [{ key: chunkId, metadata: this.chunkMetadataFromData(chunk) }] : [];
+    });
     for (const { key, metadata } of storedMetadataEntries) {
       if (processedMetadata > 0 && processedMetadata % 256 === 0) {
         await heartbeat?.();
         throwIfOperationAborted(signal);
       }
       processedMetadata += 1;
+      if (vectorDelta?.uncommitted.has(key)) continue;
       if (scopedRoots && !this.isFileInCurrentScope(metadata.filePath, scopedRoots)) {
         continue;
       }
@@ -7213,7 +7317,7 @@ export class Indexer {
           invertedIndex,
           database,
           branchCatalogKey,
-          previousBranchChunkIds,
+          cleanupChunkIds,
           Array.from(currentChunkIds),
           previousBranchSymbolIds,
           Array.from(allSymbolIds),
@@ -7269,7 +7373,7 @@ export class Indexer {
           invertedIndex,
           database,
           branchCatalogKey,
-          previousBranchChunkIds,
+          cleanupChunkIds,
           Array.from(currentChunkIds),
           previousBranchSymbolIds,
           Array.from(allSymbolIds),
@@ -7329,7 +7433,7 @@ export class Indexer {
         invertedIndex,
         database,
         branchCatalogKey,
-        previousBranchChunkIds,
+        cleanupChunkIds,
         branchChunkIds,
         previousBranchSymbolIds,
         Array.from(allSymbolIds),
@@ -8424,7 +8528,10 @@ export class Indexer {
       const branchKeys = database.getAllBranches().filter((branchKey) => branchKey.startsWith(projectPrefix));
       const chunkIds = Array.from(new Set(branchKeys.flatMap((branchKey) => database.getBranchChunkIds(branchKey))));
       const symbolIds = Array.from(new Set(branchKeys.flatMap((branchKey) => database.getBranchSymbolIds(branchKey))));
-      for (const branchKey of branchKeys) database.clearBranch(branchKey);
+      for (const branchKey of branchKeys) {
+        database.clearBranch(branchKey);
+        database.clearBranchSymbols(branchKey);
+      }
       const referencedChunkIds = new Set(database.getReferencedChunkIds(chunkIds));
       const removableChunkIds = chunkIds.filter((chunkId) => !referencedChunkIds.has(chunkId));
       for (const chunkId of removableChunkIds) invertedIndex.removeChunk(chunkId);
@@ -8434,6 +8541,7 @@ export class Indexer {
       database.clearCallEdgeTargetsForSymbols(removableSymbolIds);
       database.gcOrphanSymbols();
       database.gcOrphanCallEdges();
+      database.setMetadata(CALL_GRAPH_ORPHANS_TRACKED_KEY, "1");
       database.gcOrphanChunks();
       this.deleteBranchCommitMetadata(database, branchKeys);
       this.clearScopedFileHashCache(roots);
@@ -8858,7 +8966,12 @@ export class Indexer {
 
     if (removedChunkKeys.length > 0) {
       if (this.config.indexing.mode !== "structural") {
-        this.rebuildVectorStoreExcludingChunkIds(requireLoadedCapability(store, "vector store"), database, removedChunkKeys);
+        this.removeChunkVectors(
+          requireLoadedCapability(store, "vector store"),
+          database,
+          removedChunkKeys,
+          "maintenance",
+        );
       }
       for (const key of removedChunkKeys) {
         invertedIndex.removeChunk(key);
@@ -8909,6 +9022,7 @@ export class Indexer {
       gcOrphanSymbols = database.gcOrphanSymbols();
       throwIfOperationAborted(options.signal);
       gcOrphanCallEdges = database.gcOrphanCallEdges();
+      database.setMetadata(CALL_GRAPH_ORPHANS_TRACKED_KEY, "1");
       throwIfOperationAborted(options.signal);
       // Repairs branch call-edge rows orphaned before the delete triggers queued them.
       database.gcUnreachableBranchCallEdges();

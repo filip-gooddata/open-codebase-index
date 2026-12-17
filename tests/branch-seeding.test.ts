@@ -457,13 +457,17 @@ module.exports = { useCjs };
     await closeIndexer(main);
     checkoutFeature();
 
+    const globalSymbolGc = vi.spyOn(Database.prototype, "gcOrphanSymbols");
     const indexer = createIndexer(repo);
     const stats = await indexer.index();
+    const scannedForOrphans = globalSymbolGc.mock.calls.length > 0;
     const snapshot = graphSnapshot(await databaseOf(indexer), "feature");
     const scratch = await scratchSnapshot("feature");
 
     expect(stats.seededFrom).toBeUndefined();
     expect(stats.seedFallbackReason).toBe(reason);
+    // Only a fallback that cleared copied members makes the refresh scan for orphans.
+    expect(scannedForOrphans).toBe(reason === "seed copy failed");
     expect(snapshot).toEqual(scratch.snapshot);
   });
 

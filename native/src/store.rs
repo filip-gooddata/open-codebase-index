@@ -46,11 +46,6 @@ const FINGERPRINT_MISMATCH: &str =
 
 static GENERATION_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-// A compaction copies vectors on up to this many threads, and on one thread
-// below the size where more threads pay off.
-const COMPACTION_MAX_THREADS: usize = 4;
-const COMPACTION_PARALLEL_MIN_VECTORS: usize = 4096;
-
 #[derive(Serialize, Deserialize, Default)]
 struct StoredMetadata {
     id_to_key: HashMap<u64, String>,
@@ -612,15 +607,20 @@ impl VectorStoreInner {
 
         let index = create_vector_index(self.dimensions)?;
         index.reserve(retained_ids.len().max(1))?;
-        let threads = if retained_ids.len() < COMPACTION_PARALLEL_MIN_VECTORS {
-            1
-        } else {
-            std::thread::available_parallelism()
-                .map(|count| count.get())
-                .unwrap_or(1)
-                .clamp(1, COMPACTION_MAX_THREADS)
-        };
-        Self::copy_vectors(&self.index, &index, &retained_ids, self.dimensions, threads)?;
+        // Graph construction depends on insertion order. Concurrent adds
+        // left some keys unreachable even for a query with their own vector.
+        let mut vector = vec![0f32; self.dimensions];
+        for &id in &retained_ids {
+            let found = self.index.get(id, &mut vector)?;
+            if found != 1 {
+                return Err(anyhow!(
+                    "Vector compaction found {} vectors for ID {}",
+                    found,
+                    id
+                ));
+            }
+            index.add(id, &vector)?;
+        }
 
         if index.size() != retained_ids.len() {
             return Err(anyhow!(
@@ -642,47 +642,6 @@ impl VectorStoreInner {
         Ok(CompactionStats {
             removed,
             retained: retained_ids.len(),
-        })
-    }
-
-    /// Adds the vector `source` holds for each ID to `target` under the same ID.
-    fn copy_vectors(
-        source: &Index,
-        target: &Index,
-        ids: &[u64],
-        dimensions: usize,
-        threads: usize,
-    ) -> Result<()> {
-        let copy = |ids: &[u64]| -> Result<()> {
-            let mut vector = vec![0f32; dimensions];
-            for &id in ids {
-                let found = source.get(id, &mut vector)?;
-                if found != 1 {
-                    return Err(anyhow!(
-                        "Vector compaction found {} vectors for ID {}",
-                        found,
-                        id
-                    ));
-                }
-                target.add(id, &vector)?;
-            }
-            Ok(())
-        };
-        if threads <= 1 {
-            return copy(ids);
-        }
-        let copy = &copy;
-        let chunk_size = ids.len().div_ceil(threads);
-        std::thread::scope(|scope| {
-            let workers: Vec<_> = ids
-                .chunks(chunk_size)
-                .map(|chunk| scope.spawn(move || copy(chunk)))
-                .collect();
-            workers.into_iter().try_for_each(|worker| {
-                worker
-                    .join()
-                    .map_err(|_| anyhow!("Vector compaction worker panicked"))?
-            })
         })
     }
 
@@ -1845,9 +1804,9 @@ mod tests {
     }
 
     #[test]
-    fn a_parallel_compaction_keeps_every_retained_vector() {
+    fn a_large_compaction_keeps_every_retained_vector() {
         let dir = tempdir().unwrap();
-        let count = (COMPACTION_PARALLEL_MIN_VECTORS + 500) as u64;
+        let count = 4596_u64;
         let mut store = filled_store(dir.path(), 8, count);
         let excluded: Vec<String> = (0..count).step_by(97).map(|i| format!("k{i}")).collect();
         let kept_before: Vec<Vec<f32>> = (1..count)

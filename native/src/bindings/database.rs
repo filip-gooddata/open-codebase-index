@@ -527,6 +527,13 @@ impl Database {
     }
 
     #[napi]
+    pub fn get_all_chunk_ids(&self) -> Result<Vec<String>> {
+        self.with_conn(|conn| {
+            db::get_all_chunk_ids(conn).map_err(|e| Error::from_reason(e.to_string()))
+        })
+    }
+
+    #[napi]
     pub fn get_branch_chunk_ids(&self, branch: String) -> Result<Vec<String>> {
         self.with_conn(|conn| {
             db::get_branch_chunk_ids(conn, &branch).map_err(|e| Error::from_reason(e.to_string()))

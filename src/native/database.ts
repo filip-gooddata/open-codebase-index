@@ -204,6 +204,11 @@ export class Database {
     return this.inner.deleteBranchChunksForBranch(branch, chunkIds);
   }
 
+  getAllChunkIds(): string[] {
+    this.throwIfClosed();
+    return this.inner.getAllChunkIds();
+  }
+
   getBranchChunkIds(branch: string): string[] {
     this.throwIfClosed();
     return this.inner.getBranchChunkIds(branch);

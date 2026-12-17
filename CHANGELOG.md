@@ -18,13 +18,14 @@ Fork release on top of 0.38.2-gd.16. Existing stores stay readable. No forced re
 
 ### Changed
 
-- When a refresh removes chunks, the native module can rebuild the search graph directly from retained vectors and publish it once. This avoids reading each retained chunk and embedding from SQLite. Work still grows with the vector count, and the process briefly holds both graphs in memory. A failed compaction falls back to rebuilding from SQLite.
+- When a refresh removes chunks, the native module can rebuild the search graph in ID order directly from retained vectors and publish it once. This avoids reading each retained chunk and embedding from SQLite. Work still grows with the vector count, and the process briefly holds both graphs in memory. A failed compaction falls back to rebuilding from SQLite.
 
 ### Fixed
 
 - When another session is refreshing the index, waiting requests check for changes to the published files before repeating a full source scan. Periodic scans still catch edits and reversions, and a freshness check still has to pass before a request can use the index.
 - Routine refreshes check only removed symbols for orphaned call edges and look up affected targets in each branch by index. A SQLite trigger records when membership is removed, including by older writers. The first refresh after upgrade or interrupted cleanup checks the entire graph so deleted definitions stay out of search. Pruning and periodic cleanup retain their full checks.
 - Clearing a project in a shared structural index now removes its branch symbols along with its chunks and keeps the other projects' definitions.
+- A refresh compares published vector keys with SQLite's chunk IDs. It removes uncommitted or pruned vectors and rechecks files missing a committed vector, even if an interrupted edit was reverted.
 - Embedding cleanup now checks the hash index before deleting orphaned vectors, avoiding reads of the stored vector data for retained chunks.
 
 ## [0.38.2-gd.16] - 2026-12-16

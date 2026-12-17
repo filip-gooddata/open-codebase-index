@@ -119,6 +119,21 @@ describe("vector store compaction", () => {
     }
   });
 
+  it("finds every retained vector by its own query after a large compaction and strict reload", () => {
+    const dimensions = 32;
+    const vectors = seededVectors(4200, dimensions, 4200);
+    const location = path.join(tempDir, "vectors");
+    const store = new VectorStore(location, dimensions);
+    store.addBatch(vectors.map((vector, i) => ({ id: `key-${i}`, vector, metadata: metadataFor(i) })));
+    expect(store.compactExcluding(["key-1"])).toEqual({ removed: 1, retained: 4199 });
+    store.save();
+    const reader = new VectorStore(location, dimensions);
+    reader.loadStrict();
+    const missed = vectors.flatMap((vector, i) =>
+      i === 1 || reader.search(vector, 10).some((hit) => hit.id === `key-${i}`) ? [] : [i]);
+    expect(missed).toEqual([]);
+  });
+
   it("lets an id that was compacted away come back", () => {
     const dimensions = 16;
     const vectors = seededVectors(20, dimensions, 3);
@@ -323,6 +338,61 @@ describe("indexer vector cleanup on small removals", () => {
     expect(results.some((result) => result.name === "goesAway")).toBe(true);
   });
 
+  it.each(["edit", "revert", "retry"])("reconciles an uncommitted vector publication on %s", async (action) => {
+    writeFiles(4);
+    const indexer = createIndexer();
+    await indexer.index();
+    const before = new Set(openStore().getAllKeys());
+    const target = path.join(tempDir, "src", "target.ts");
+    const original = fs.readFileSync(target, "utf8");
+    fs.writeFileSync(target, original.replace("goesAway", "interimVersion"));
+    const save = VectorStore.prototype.save;
+    const failure = vi.spyOn(VectorStore.prototype, "save").mockImplementationOnce(function (this: VectorStore) {
+      save.call(this);
+      throw new Error("interrupted after vector publication");
+    });
+    await expect(indexer.index()).rejects.toThrow("interrupted after vector publication");
+    failure.mockRestore();
+    await indexer.close();
+    const interim = openStore().getAllKeys().filter((id) => !before.has(id));
+    expect(interim.length).toBeGreaterThan(0);
+    if (action !== "retry") {
+      fs.writeFileSync(target, action === "edit" ? original.replace("goesAway", "finalVersion") : original);
+    }
+
+    const resumed = createIndexer();
+    await resumed.index();
+    const after = openStore();
+    const database = new Database(path.join(tempDir, ".opencode", "index", "codebase.db"));
+    databases.push(database);
+    const keys = new Set(after.getAllKeys());
+    expect(keys).toEqual(new Set(database.getBranchChunkIds("default")));
+    for (const id of interim) expect(keys.has(id)).toBe(action === "retry");
+    if (action === "revert") expect(keys).toEqual(before);
+    const results = await resumed.search("interimVersion", 10);
+    expect(results.some((result) => result.name === "interimVersion")).toBe(action === "retry");
+  });
+
+  it("drops vectors left by a catalog prune on an otherwise unchanged refresh", async () => {
+    writeFiles(4);
+    const indexer = createIndexer();
+    await indexer.index();
+    await indexer.close();
+    const before = openStore();
+    const retained = new Set(before.getAllKeys());
+    before.add("pruned", seededVectors(1, dimensions, 55)[0], metadataFor(77));
+    before.save();
+
+    const resumed = createIndexer();
+    const save = vi.spyOn(VectorStore.prototype, "save");
+    const stats = await resumed.index();
+    expect(stats.indexedChunks).toBe(0);
+    expect(new Set(openStore().getAllKeys())).toEqual(retained);
+    expect(save).toHaveBeenCalledTimes(1);
+    await resumed.index();
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
   it("falls back to the full rebuild when the compaction fails", async () => {
     writeFiles(6);
     const indexer = createIndexer();
@@ -334,8 +404,10 @@ describe("indexer vector cleanup on small removals", () => {
       throw new Error("simulated compaction failure");
     });
     const add = vi.spyOn(VectorStore.prototype, "add");
+    const save = vi.spyOn(VectorStore.prototype, "save");
     await indexer.index();
     expect(add.mock.calls.length).toBeGreaterThan(5);
+    expect(save).toHaveBeenCalledTimes(1);
     vi.restoreAllMocks();
     installEmbeddingMock();
 

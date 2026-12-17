@@ -2202,6 +2202,30 @@ export class Indexer {
     return removed;
   }
 
+  /**
+   * Vector publication can precede a rolled-back SQLite commit, and pruning
+   * can remove chunks without republishing vectors. Compare the two key sets
+   * once. Only missing vectors owned by this branch need a source lookup.
+   */
+  private compareVectorCatalog(
+    database: Database,
+    vectors: readonly { key: string }[],
+    branchChunkIds: ReadonlySet<string>,
+  ): { uncommitted: Set<string>; missingFiles: Set<string> } {
+    const missingIds = new Set(database.getAllChunkIds());
+    const uncommitted = new Set<string>();
+    for (const { key } of vectors) {
+      if (!missingIds.delete(key)) uncommitted.add(key);
+    }
+    const missingFiles = new Set<string>();
+    for (const id of missingIds) {
+      if (!branchChunkIds.has(id)) continue;
+      const chunk = database.getChunk(id);
+      if (chunk) missingFiles.add(chunk.filePath);
+    }
+    return { uncommitted, missingFiles };
+  }
+
   private replaceBranchCatalog(
     store: VectorStore | null,
     invertedIndex: InvertedIndex,
@@ -2235,7 +2259,7 @@ export class Indexer {
     const referencedChunkIds = new Set(database.getReferencedChunkIds(removedChunkCandidates));
     const removableChunkIds = removedChunkCandidates.filter((chunkId) => !referencedChunkIds.has(chunkId));
     if (removableChunkIds.length > 0) {
-      if (store) this.rebuildVectorStoreExcludingChunkIds(store, database, removableChunkIds);
+      if (store) this.removeChunkVectors(store, database, removableChunkIds, "refresh");
       for (const chunkId of removableChunkIds) {
         invertedIndex.removeChunk(chunkId);
       }
@@ -3015,7 +3039,7 @@ export class Indexer {
     const removableChunkIds = removedChunkIdList.filter((chunkId) => !sharedChunkIds.has(chunkId));
 
     if (removableChunkIds.length > 0) {
-      this.rebuildVectorStoreExcludingChunkIds(store, database, removableChunkIds, "rebuild");
+      this.removeChunkVectors(store, database, removableChunkIds, "maintenance");
       for (const chunkId of removableChunkIds) {
         invertedIndex.removeChunk(chunkId);
       }
@@ -5081,24 +5105,22 @@ export class Indexer {
   }
 
   /**
-   * Drops chunks from the vector store without native remove. By default the
-   * store is compacted in memory from the vectors it holds and the caller's next
-   * save publishes it; a compaction that fails falls back to the full rebuild.
-   * `rebuild` re-reads every retained vector from SQLite, skips chunks SQLite no
-   * longer has, and publishes at once: maintenance paths use it.
+   * Refreshes reconcile keys up front and publish once after updating their
+   * catalogs, including when compaction falls back to a full SQLite rebuild.
+   * Maintenance reconciles from SQLite here and needs the result immediately.
    */
-  private rebuildVectorStoreExcludingChunkIds(
+  private removeChunkVectors(
     store: VectorStore,
     database: Database,
     excludedChunkIds: Iterable<string>,
-    mode: "compact" | "rebuild" = "compact",
+    mode: "refresh" | "maintenance",
   ): void {
     const excludedSet = new Set(excludedChunkIds);
     if (excludedSet.size === 0) {
       return;
     }
 
-    if (mode === "compact") {
+    if (mode === "refresh") {
       try {
         const { removed, retained } = store.compactExcluding(Array.from(excludedSet));
         this.logger.gc("info", "Compacted vector store without native remove", {
@@ -5123,7 +5145,7 @@ export class Indexer {
 
     try {
       // Only the in-memory store is emptied: the published vector index stays
-      // current until the save below replaces it with one rename.
+      // current until the next save replaces it with one rename.
       store.reset();
 
       for (const { key, metadata } of retainedEntries) {
@@ -5144,7 +5166,7 @@ export class Indexer {
         rebuiltCount += 1;
       }
 
-      store.save();
+      if (mode === "maintenance") store.save();
 
       this.logger.gc("info", "Rebuilt vector store to avoid native remove", {
         excludedChunks: excludedSet.size,
@@ -6034,6 +6056,13 @@ export class Indexer {
       });
     }
 
+    const vectorEntries = isStructural ? null : requireLoadedCapability(store, "vector store").getAllMetadata();
+    const vectorDelta = vectorEntries && this.compareVectorCatalog(database, vectorEntries, previousBranchChunkIdSet);
+    // A retry can commit an ID from the interrupted run. Only remove it if
+    // it is still absent after applying this run's membership changes.
+    const cleanupChunkIds = vectorDelta?.uncommitted.size
+      ? [...new Set([...previousBranchChunkIds, ...vectorDelta.uncommitted])]
+      : previousBranchChunkIds;
     const changedFileDescriptors: ChangedFileDescriptor[] = [];
     const changedFilePathSet = new Set<string>();
     const allFileDescriptors = new Map<string, ChangedFileDescriptor>();
@@ -6133,6 +6162,7 @@ export class Indexer {
 
       if (
         cachedHashMatches
+        && !vectorDelta?.missingFiles.has(storedPath)
         && !inMigrationScope
         && !needsCallGraphRefresh
         && !requiresJavaScriptParserUpgrade
@@ -6458,18 +6488,17 @@ export class Indexer {
     const existingChunksByFile = new Map<string, Set<string>>();
     const existingMetadataById = new Map<string, ChunkMetadata>();
     let processedMetadata = 0;
-    const storedMetadataEntries = isStructural
-      ? previousBranchChunkIds.flatMap((chunkId) => {
-          const chunk = database.getChunk(chunkId);
-          return chunk ? [{ key: chunkId, metadata: this.chunkMetadataFromData(chunk) }] : [];
-        })
-      : requireLoadedCapability(store, "vector store").getAllMetadata();
+    const storedMetadataEntries = vectorEntries ?? previousBranchChunkIds.flatMap((chunkId) => {
+      const chunk = database.getChunk(chunkId);
+      return chunk ? [{ key: chunkId, metadata: this.chunkMetadataFromData(chunk) }] : [];
+    });
     for (const { key, metadata } of storedMetadataEntries) {
       if (processedMetadata > 0 && processedMetadata % 256 === 0) {
         await heartbeat?.();
         throwIfOperationAborted(signal);
       }
       processedMetadata += 1;
+      if (vectorDelta?.uncommitted.has(key)) continue;
       if (scopedRoots && !this.isFileInCurrentScope(metadata.filePath, scopedRoots)) {
         continue;
       }
@@ -7288,7 +7317,7 @@ export class Indexer {
           invertedIndex,
           database,
           branchCatalogKey,
-          previousBranchChunkIds,
+          cleanupChunkIds,
           Array.from(currentChunkIds),
           previousBranchSymbolIds,
           Array.from(allSymbolIds),
@@ -7344,7 +7373,7 @@ export class Indexer {
           invertedIndex,
           database,
           branchCatalogKey,
-          previousBranchChunkIds,
+          cleanupChunkIds,
           Array.from(currentChunkIds),
           previousBranchSymbolIds,
           Array.from(allSymbolIds),
@@ -7404,7 +7433,7 @@ export class Indexer {
         invertedIndex,
         database,
         branchCatalogKey,
-        previousBranchChunkIds,
+        cleanupChunkIds,
         branchChunkIds,
         previousBranchSymbolIds,
         Array.from(allSymbolIds),
@@ -8937,11 +8966,11 @@ export class Indexer {
 
     if (removedChunkKeys.length > 0) {
       if (this.config.indexing.mode !== "structural") {
-        this.rebuildVectorStoreExcludingChunkIds(
+        this.removeChunkVectors(
           requireLoadedCapability(store, "vector store"),
           database,
           removedChunkKeys,
-          "rebuild",
+          "maintenance",
         );
       }
       for (const key of removedChunkKeys) {

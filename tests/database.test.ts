@@ -465,6 +465,19 @@ describe("Database", () => {
       expect(db.getChunk("chunk_def456")).not.toBeNull();
     });
 
+    it("lists stored chunk IDs independent of branch membership and blame data", () => {
+      expect(db.getAllChunkIds()).toEqual([]);
+      db.upsertChunksBatch([
+        { ...testChunk, chunkId: "unassigned" },
+        { ...testChunk, chunkId: "shared", blameCommittedAt: 100 },
+      ]);
+      db.addChunksToBranchBatch("a", ["shared"]);
+      db.addChunksToBranchBatch("b", ["shared"]);
+      expect(db.getAllChunkIds()).toEqual(["shared", "unassigned"]);
+      db.deleteChunksByIds(["unassigned"]);
+      expect(db.getAllChunkIds()).toEqual(["shared"]);
+    });
+
     it("should return chunk IDs within inclusive blame date bounds", () => {
       db.upsertChunksBatch([
         { ...testChunk, chunkId: "older", blameCommittedAt: 100 },

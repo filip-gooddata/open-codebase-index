@@ -1345,6 +1345,15 @@ pub fn get_branch_file_paths(conn: &Connection, branch: &str) -> DbResult<Vec<St
     Ok(results)
 }
 
+/// The covering primary-key index lets a writer compare a publication with
+/// SQLite without fetching chunk payloads, embeddings or branch memberships.
+pub fn get_all_chunk_ids(conn: &Connection) -> DbResult<Vec<String>> {
+    let mut stmt =
+        conn.prepare("SELECT chunk_id FROM chunks WHERE chunk_id IS NOT NULL ORDER BY chunk_id")?;
+    let ids = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    Ok(ids.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Get chunk IDs whose blame commit timestamp is within the inclusive bounds.
 /// A temporal filter excludes chunks without blame metadata.
 pub fn get_chunk_ids_by_blame_date(

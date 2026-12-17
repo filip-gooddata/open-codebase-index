@@ -1515,13 +1515,16 @@ pub fn delete_metadata(conn: &Connection, key: &str) -> DbResult<bool> {
 
 /// Delete orphaned embeddings (not referenced by any chunk)
 pub fn gc_orphan_embeddings(conn: &Connection) -> DbResult<usize> {
+    // The unique hash index also holds each rowid. Find the orphans there
+    // so the common all-referenced case never reads the vector payloads.
     let count = conn.execute(
         r#"
         DELETE FROM embeddings
-        WHERE NOT EXISTS (
-            SELECT 1 FROM chunks c WHERE c.content_hash = embeddings.content_hash
-          )
-          AND (embeddings.content_hash IS NOT NULL OR NOT EXISTS (SELECT 1 FROM chunks))
+        WHERE rowid IN (
+            SELECT e.rowid FROM embeddings e
+            WHERE NOT EXISTS (SELECT 1 FROM chunks c WHERE c.content_hash = e.content_hash)
+              AND (e.content_hash IS NOT NULL OR NOT EXISTS (SELECT 1 FROM chunks))
+        )
         "#,
         [],
     )?;
@@ -1585,8 +1588,9 @@ pub fn gc_orphan_symbols_among(conn: &Connection, symbol_ids: &[String]) -> DbRe
     let stale = overlay && has_branch_call_edges_stale(conn)?;
     let mut held =
         conn.prepare_cached("SELECT EXISTS (SELECT 1 FROM branch_symbols WHERE symbol_id = ?1)")?;
-    let mut edges_of =
-        conn.prepare_cached("SELECT id FROM call_edges WHERE from_symbol_id = ?1")?;
+    // Legacy edge IDs can be NULL. Only a non-NULL ID can own overlay rows.
+    let mut edges_of = conn
+        .prepare_cached("SELECT id FROM call_edges WHERE from_symbol_id = ?1 AND id IS NOT NULL")?;
     // One edge id at a time: an `edge_id IN (subquery)` delete lets SQLite scan
     // a small overlay table once per caller when it has table statistics.
     let mut delete_target = if overlay {

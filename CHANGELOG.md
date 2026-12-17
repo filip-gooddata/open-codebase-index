@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - When another session is refreshing the index, waiting requests check for changes to the published files before repeating a full source scan. Periodic scans still catch edits and reversions, and a freshness check still has to pass before a request can use the index.
+- Routine refreshes check only removed symbols for orphaned call edges and look up affected targets in each branch by index. The first refresh after upgrading still checks the entire call graph. Pruning and periodic cleanup retain their full checks.
+- Embedding cleanup now checks the hash index before deleting orphaned vectors, avoiding reads of the stored vector data for retained chunks.
 
 ## [0.38.2-gd.16] - 2026-12-16
 

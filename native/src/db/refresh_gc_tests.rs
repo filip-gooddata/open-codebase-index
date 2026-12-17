@@ -331,7 +331,7 @@ fn collection_reads_the_removed_symbols_rows_by_index() {
     conn.execute_batch("ANALYZE;").unwrap();
     let plans: Vec<Vec<String>> = [
         String::from("SELECT EXISTS (SELECT 1 FROM branch_symbols WHERE symbol_id = 'x')"),
-        String::from("SELECT id FROM call_edges WHERE from_symbol_id = 'x'"),
+        String::from("SELECT id FROM call_edges WHERE from_symbol_id = 'x' AND id IS NOT NULL"),
         String::from("DELETE FROM branch_call_edges WHERE edge_id = 'x'"),
         String::from("DELETE FROM branch_call_edges_stale WHERE edge_id = 'x'"),
         String::from("DELETE FROM call_edges WHERE from_symbol_id = 'x'"),
@@ -347,6 +347,106 @@ fn collection_reads_the_removed_symbols_rows_by_index() {
             "{plans:#?}"
         );
     }
+}
+
+#[test]
+fn collecting_a_removed_caller_handles_a_null_legacy_edge_id() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("store.db");
+    seed_store(&path, 4);
+    let conn = init_db(&path).unwrap();
+    let ids = [symbol_id(0)];
+    conn.execute(
+        "INSERT INTO call_edges (id, from_symbol_id, target_name, call_type, line, col)
+         VALUES (NULL, ?1, 'legacy', 'Call', 1, 0)",
+        params![ids[0]],
+    )
+    .unwrap();
+    make_exclusive(&conn, &ids);
+    refresh_removes(&conn, &ids);
+    assert_eq!(gc_orphan_symbols_among(&conn, &ids).unwrap(), 1);
+    assert_eq!(count(&conn, "call_edges"), (3 * EDGES_PER_SYMBOL) as i64);
+}
+
+#[test]
+fn clearing_targets_seeks_each_overlay_even_without_a_branch_member() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("store.db");
+    seed_store(&path, 1_000);
+    let conn = init_db(&path).unwrap();
+    let target = symbol_id(3);
+    let other = symbol_id(4);
+    for analyzed in [false, true] {
+        if analyzed {
+            conn.execute_batch("ANALYZE").unwrap();
+        }
+        conn.execute_batch("SAVEPOINT clear_targets").unwrap();
+        // An older writer can leave targets behind after removing membership.
+        conn.execute(
+            "INSERT INTO branch_call_edges (branch, edge_id, to_symbol_id, is_resolved)
+             VALUES ('overlay only', ?1, ?2, 1), ('overlay only', ?3, ?4, 1)",
+            params![
+                format!("{}:0", symbol_id(0)),
+                target,
+                format!("{}:1", symbol_id(0)),
+                other
+            ],
+        )
+        .unwrap();
+        let (steps, cleared) = vm_steps(&conn, || {
+            clear_call_edge_targets_for_symbols(&conn, &[target.clone(), "absent".into()]).unwrap()
+        });
+        assert_eq!(cleared, EDGES_PER_SYMBOL);
+        let resolved = |sql: &str| {
+            conn.query_row(sql, [], |row| row.get::<_, usize>(0))
+                .unwrap()
+        };
+        assert_eq!(
+            resolved("SELECT COUNT(*) FROM branch_call_edges WHERE to_symbol_id IS NULL AND is_resolved = 0"),
+            EDGES_PER_SYMBOL * BRANCHES.len() + 1
+        );
+        assert_eq!(
+            resolved("SELECT COUNT(*) FROM branch_call_edges WHERE branch = 'overlay only' AND is_resolved = 1"),
+            1
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM branch_call_edges WHERE to_symbol_id = ?1",
+                params![target],
+                |row| row.get::<_, usize>(0),
+            )
+            .unwrap(),
+            0
+        );
+        // Even a single step per unrelated overlay would exceed this bound.
+        assert!(steps < 10_000, "{steps} steps, analyzed = {analyzed}");
+        conn.execute_batch("ROLLBACK TO clear_targets; RELEASE clear_targets")
+            .unwrap();
+    }
+}
+
+#[test]
+fn embedding_collection_skips_the_payload_pages_of_referenced_vectors() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("store.db");
+    {
+        let conn = init_db(&path).unwrap();
+        conn.execute_batch(
+            "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 256)
+             INSERT INTO embeddings (content_hash, embedding, chunk_text, model, created_at)
+             SELECT printf('hash-%04d', n), zeroblob(3500), 'text', 'model', 0 FROM seq;
+             INSERT INTO chunks (chunk_id, content_hash, file_path, start_line, end_line, language)
+             SELECT content_hash, content_hash, 'path', 1, 1, 'typescript' FROM embeddings;",
+        )
+        .unwrap();
+    }
+    // Measure cold SQLite page reads on a fresh connection, independent of OS caching.
+    let conn = init_db(&path).unwrap();
+    conn.execute_batch("PRAGMA mmap_size=0").unwrap();
+    let before = cache_misses(&conn);
+    assert_eq!(gc_orphan_embeddings(&conn).unwrap(), 0);
+    let reads = cache_misses(&conn) - before;
+    assert!(reads < 64, "{reads} page reads for 256 retained vectors");
 }
 
 fn env_list(name: &str, default: &[usize]) -> Vec<usize> {

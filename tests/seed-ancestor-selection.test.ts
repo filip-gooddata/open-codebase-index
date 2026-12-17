@@ -1,0 +1,270 @@
+import { execFileSync } from "child_process";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { ParsedCodebaseIndexConfig } from "../src/config/schema.js";
+import { parseConfig } from "../src/config/schema.js";
+import { BRANCH_SEED_METADATA_PREFIXES } from "../src/indexer/branch-prune.js";
+import { Indexer } from "../src/indexer/index.js";
+import { Database, hashContent } from "../src/native/index.js";
+
+const BASE_TIME = 1_700_000_000;
+const CHAIN_LENGTH = 140;
+const FILLER_BRANCH_COUNT = 300;
+
+interface SeedSelector {
+  findSeedAncestor(database: Database, branchCatalogKey: string, indexedCommit: string, signal?: AbortSignal): Promise<string | null>;
+  hasCallEdgeRecord(branchCatalogKey: string): boolean;
+}
+
+function artifactPath(repo: string, fileName: string, branch: string): string {
+  const extension = path.extname(fileName);
+  return path.join(
+    repo,
+    ".opencode",
+    "index",
+    `${fileName.slice(0, fileName.length - extension.length)}.${hashContent(branch).slice(0, 16)}${extension}`,
+  );
+}
+
+function branchMetadataKey(prefix: string, branch: string): string {
+  return `${prefix}.${hashContent(branch).slice(0, 24)}`;
+}
+
+describe("seed ancestor selection across many indexed branches", () => {
+  let tempDir: string;
+  let repo: string;
+  let config: ParsedCodebaseIndexConfig;
+  let chain: string[];
+  let clock: number;
+  const openIndexers: Indexer[] = [];
+
+  function git(args: string[]): string {
+    clock += 60;
+    return execFileSync("git", ["-c", "gc.auto=0", "-c", "maintenance.auto=false", ...args], {
+      cwd: repo,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_AUTHOR_DATE: `${clock} +0000`,
+        GIT_COMMITTER_DATE: `${clock} +0000`,
+      },
+    }).trim();
+  }
+
+  function commitFile(relativePath: string, content: string, message: string): string {
+    fs.mkdirSync(path.dirname(path.join(repo, relativePath)), { recursive: true });
+    fs.writeFileSync(path.join(repo, relativePath), content);
+    git(["add", "--", relativePath]);
+    git(["commit", "-q", "-m", message]);
+    return git(["rev-parse", "HEAD"]);
+  }
+
+  beforeEach(async () => {
+    tempDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "seed-ancestor-selection-")));
+    repo = path.join(tempDir, "repo");
+    fs.mkdirSync(repo);
+    clock = BASE_TIME;
+    git(["init", "-q", "-b", "main"]);
+    git(["config", "user.email", "test@example.com"]);
+    git(["config", "user.name", "Test User"]);
+    chain = [commitFile("src/math.ts", `export function add(left: number, right: number): number {
+  return left + right;
+}
+`, "base")];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init?) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { input?: string[] };
+      const texts = Array.isArray(body.input) ? body.input : [];
+      return new Response(JSON.stringify({
+        data: texts.map((text, index) => ({
+          embedding: Array.from({ length: 8 }, (_, dimension) =>
+            ((text.length + index * 11 + dimension * 17) % 101) / 101),
+        })),
+        usage: { total_tokens: Math.max(1, texts.length * 8) },
+      }), { status: 200 });
+    });
+    config = parseConfig({
+      embeddingProvider: "custom",
+      customProvider: { baseUrl: "http://localhost:11434/v1", model: "mock-model", dimensions: 8 },
+      indexing: { watchFiles: false, autoGc: false },
+    });
+
+    const main = new Indexer(repo, config, "opencode");
+    await main.index();
+    await main.close();
+
+    // One fast-import builds the linear history; each commit is a minute after its parent.
+    const stream = Array.from({ length: CHAIN_LENGTH - 1 }, (_, offset) => {
+      const message = `step ${offset + 1}`;
+      clock += 60;
+      return `commit refs/heads/main\ncommitter Test User <test@example.com> ${clock} +0000\n`
+        + `data ${message.length}\n${message}\n${offset === 0 ? `from ${chain[0]}\n` : ""}\n`;
+    }).join("");
+    execFileSync("git", ["fast-import", "--quiet", "--force"], { cwd: repo, input: stream });
+    chain = git(["rev-list", "--reverse", "main"]).split("\n");
+    expect(chain).toHaveLength(CHAIN_LENGTH);
+  }, 60_000);
+
+  afterEach(async () => {
+    for (const indexer of openIndexers.splice(0)) await indexer.close();
+    vi.restoreAllMocks();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  /** Registers `branch` as a complete index of `commit` by cloning main's catalog, metadata, and sidecars. */
+  function addIndexedBranch(database: Database, branch: string, commit: string): void {
+    database.copyBranchCatalog("main", branch);
+    for (const prefix of BRANCH_SEED_METADATA_PREFIXES) {
+      const value = database.getMetadata(branchMetadataKey(prefix, "main"));
+      if (value !== null) database.setMetadata(branchMetadataKey(prefix, branch), value);
+    }
+    database.setMetadata(branchMetadataKey("index.branchCommit", branch), commit);
+    for (const sidecar of ["file-hashes.json", "file-dependencies.json"]) {
+      fs.copyFileSync(artifactPath(repo, sidecar, "main"), artifactPath(repo, sidecar, branch));
+    }
+  }
+
+  function withStore(populate: (database: Database) => void): void {
+    const database = new Database(path.join(repo, ".opencode", "index", "codebase.db"));
+    try {
+      populate(database);
+    } finally {
+      database.close();
+    }
+  }
+
+  /** Alphabetically early branches that all sit at the far end of the chain. */
+  function addFarFillers(database: Database): void {
+    for (let index = 0; index < FILLER_BRANCH_COUNT; index += 1) {
+      addIndexedBranch(database, `a${String(index).padStart(3, "0")}`, chain[0]);
+    }
+  }
+
+  async function select(target: string, signal?: AbortSignal): Promise<string | null> {
+    const indexer = new Indexer(repo, config, "opencode");
+    openIndexers.push(indexer);
+    await indexer.getStatus();
+    const database = (indexer as unknown as { database: Database }).database;
+    return (indexer as unknown as SeedSelector).findSeedAncestor(database, "target", target, signal);
+  }
+
+  function head(): string {
+    return chain[chain.length - 1];
+  }
+
+  it("prefers an exact HEAD match listed after hundreds of other branches without reading their catalogs", async () => {
+    withStore((database) => {
+      addFarFillers(database);
+      addIndexedBranch(database, "zz-exact", head());
+    });
+    const catalogReads = vi.spyOn(Indexer.prototype as unknown as SeedSelector, "hasCallEdgeRecord");
+
+    expect(await select(head())).toBe("zz-exact");
+    expect(catalogReads.mock.calls.map(([branch]) => branch)).toEqual(["zz-exact"]);
+  });
+
+  it("indexes a new branch from an exact HEAD match listed after hundreds of other branches", async () => {
+    withStore((database) => {
+      addFarFillers(database);
+      addIndexedBranch(database, "zz-exact", head());
+    });
+    git(["checkout", "-q", "-b", "target"]);
+
+    const indexer = new Indexer(repo, config, "opencode");
+    openIndexers.push(indexer);
+    const stats = await indexer.index();
+
+    expect(stats.seededFrom).toBe("zz-exact");
+  });
+
+  it("picks the closest non-exact branch listed after hundreds of farther branches", async () => {
+    withStore((database) => {
+      addFarFillers(database);
+      // Many distinct commits, each farther than the closest candidate.
+      for (let index = 1; index <= 100; index += 1) addIndexedBranch(database, `b${String(index).padStart(3, "0")}`, chain[index]);
+      addIndexedBranch(database, "zz-near", chain[CHAIN_LENGTH - 3]);
+    });
+
+    expect(await select(head())).toBe("zz-near");
+  });
+
+  it("picks a closer diverged sibling over a farther ancestor", async () => {
+    git(["checkout", "-q", "-b", "sibling", chain[CHAIN_LENGTH - 2]]);
+    const sibling = commitFile("sibling.txt", "sibling\n", "sibling");
+    withStore((database) => {
+      addFarFillers(database);
+      addIndexedBranch(database, "zz-ancestor", chain[CHAIN_LENGTH - 10]);
+      addIndexedBranch(database, "zz-sibling", sibling);
+    });
+
+    expect(await select(head())).toBe("zz-sibling");
+  });
+
+  it("skips closer candidates that are not safe to seed from", async () => {
+    withStore((database) => {
+      addFarFillers(database);
+      addIndexedBranch(database, "zz-1-exact-no-edge-record", head());
+      addIndexedBranch(database, "zz-2-exact-failed-batches", head());
+      addIndexedBranch(database, "zz-3-exact-stale-version", head());
+      addIndexedBranch(database, "zz-4-exact-namespaced", head());
+      addIndexedBranch(database, "zz-5-near-no-hash-cache", chain[CHAIN_LENGTH - 2]);
+      addIndexedBranch(database, "zz-6-near", chain[CHAIN_LENGTH - 3]);
+      database.setMetadata(branchMetadataKey("index.callGraphResolutionVersion", "zz-3-exact-stale-version"), "0");
+    });
+    const dependencyGraph = artifactPath(repo, "file-dependencies.json", "zz-1-exact-no-edge-record");
+    const graph = JSON.parse(fs.readFileSync(dependencyGraph, "utf-8")) as Record<string, unknown>;
+    delete graph.edgeFingerprints;
+    fs.writeFileSync(dependencyGraph, JSON.stringify(graph));
+    fs.writeFileSync(artifactPath(repo, "failed-batches.json", "zz-2-exact-failed-batches"), "[{\"pending\":true}]");
+    fs.rmSync(artifactPath(repo, "file-hashes.json", "zz-5-near-no-hash-cache"));
+    const branchChunkIds = Database.prototype.getBranchChunkIds;
+    vi.spyOn(Database.prototype, "getBranchChunkIds").mockImplementation(function (this: Database, branch: string) {
+      const ids = branchChunkIds.call(this, branch);
+      return branch === "zz-4-exact-namespaced" ? [...ids, `chunk_x_${hashContent(branch).slice(0, 16)}`] : ids;
+    });
+
+    expect(await select(head())).toBe("zz-6-near");
+  });
+
+  it("breaks distance ties by branch name", async () => {
+    const target = chain[CHAIN_LENGTH - 2];
+    git(["checkout", "-q", "-b", "sibling", chain[CHAIN_LENGTH - 3]]);
+    // One commit ahead of the target's parent, so two commits from the target.
+    const sibling = commitFile("sibling.txt", "sibling\n", "sibling");
+    git(["checkout", "-q", "main"]);
+    withStore((database) => {
+      addFarFillers(database);
+      addIndexedBranch(database, "zz-tie-b", chain[CHAIN_LENGTH - 4]);
+      addIndexedBranch(database, "zz-tie-c", sibling);
+      addIndexedBranch(database, "zz-tie-d", chain[CHAIN_LENGTH - 4]);
+    });
+    expect(await select(target)).toBe("zz-tie-b");
+
+    withStore((database) => addIndexedBranch(database, "zz-tie-a", sibling));
+    expect(await select(target)).toBe("zz-tie-a");
+  });
+
+  it("skips candidates whose commit is not in the repository", async () => {
+    withStore((database) => {
+      addFarFillers(database);
+      addIndexedBranch(database, "zz-1-missing", "0123456789abcdef0123456789abcdef01234567");
+      addIndexedBranch(database, "zz-2-near", chain[CHAIN_LENGTH - 4]);
+    });
+
+    expect(await select(head())).toBe("zz-2-near");
+  });
+
+  it("stops when the operation is aborted", async () => {
+    withStore((database) => {
+      addFarFillers(database);
+      addIndexedBranch(database, "zz-near", chain[CHAIN_LENGTH - 3]);
+    });
+    const controller = new AbortController();
+    controller.abort(new Error("stop"));
+
+    await expect(select(head(), controller.signal)).rejects.toThrow();
+  });
+});

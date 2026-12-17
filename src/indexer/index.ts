@@ -255,7 +255,12 @@ const PACKAGE_MANIFEST_MAX_BYTES = 64 * 1024;
 // Existing indexes without this metadata are the implicit version 1.
 const CALL_GRAPH_RESOLUTION_VERSION = "12";
 const FILE_DEPENDENCY_GRAPH_VERSION = 3;
-const MAX_SEED_ANCESTOR_CANDIDATES = 32;
+// Bounds on seed selection: commit-distance subprocesses, and candidate
+// catalogs whose sidecars and symbols are read.
+const MAX_SEED_DISTANCE_PROBES = 32;
+const MAX_SEED_DONOR_CHECKS = 128;
+// Commits per batched commit-time lookup, well under Windows command-line limits.
+const SEED_COMMIT_TIME_BATCH = 256;
 
 function parseEdgeFingerprints(value: unknown): Map<string, string> | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
@@ -2492,10 +2497,17 @@ export class Indexer {
   }
 
   /**
-   * Picks the indexed branch with the fewest commits between it and HEAD.
-   * Only branches whose state is complete and current are usable: versions
-   * match this build, the hash cache exists, no embedding batches are pending,
+   * Picks the indexed branch with the fewest commits between it and HEAD,
+   * breaking ties by branch name. Only branches whose state is complete and
+   * current are usable: versions match this build, the hash cache exists, no
+   * embedding batches are pending, the dependency graph records call edges,
    * and chunk and symbol IDs carry no branch namespace.
+   *
+   * A store can hold hundreds of branches, so only metadata and file
+   * existence are checked for all of them. A branch indexed at HEAD wins
+   * without any git call. Otherwise one batched lookup ranks the remaining
+   * commits by commit-time proximity to HEAD, and exact distances are counted
+   * for the nearest MAX_SEED_DISTANCE_PROBES commits that have a usable branch.
    */
   private async findSeedAncestor(
     database: Database,
@@ -2503,9 +2515,10 @@ export class Indexer {
     indexedCommit: string,
     signal?: AbortSignal,
   ): Promise<string | null> {
-    const candidates: Array<{ key: string; commit: string }> = [];
+    throwIfOperationAborted(signal);
+    const headCommit = indexedCommit.toLowerCase();
+    const branchesByCommit = new Map<string, string[]>();
     for (const key of [...database.getAllBranches()].sort()) {
-      if (candidates.length >= MAX_SEED_ANCESTOR_CANDIDATES) break;
       if (key === branchCatalogKey || key === "default") continue;
       const commit = database.getMetadata(this.getBranchCommitMetadataKeyForCatalogKey(key));
       if (!commit || !isFullGitCommit(commit)) continue;
@@ -2513,21 +2526,41 @@ export class Indexer {
       if (!existsSync(this.getProjectArtifactPathForCatalogKey("file-hashes.json", key))) continue;
       const failedBatchesPath = this.getProjectArtifactPathForCatalogKey("failed-batches.json", key);
       if (existsSync(failedBatchesPath) && statSync(failedBatchesPath).size > 0) continue;
-      if (!this.hasCallEdgeRecord(key)) continue;
-      const namespaceSuffix = `_${hashContent(key).slice(0, 16)}`;
-      if (database.getBranchChunkIds(key).some((chunkId) => chunkId.endsWith(namespaceSuffix))) continue;
-      if (!this.hasUnnamespacedSymbols(database, key)) continue;
-      candidates.push({ key, commit });
+      const normalizedCommit = commit.toLowerCase();
+      const keys = branchesByCommit.get(normalizedCommit);
+      if (keys) keys.push(key);
+      else branchesByCommit.set(normalizedCommit, [key]);
     }
 
+    let donorChecks = 0;
+    const firstUsableBranch = (commit: string): string | null => {
+      for (const key of branchesByCommit.get(commit) ?? []) {
+        if (donorChecks >= MAX_SEED_DONOR_CHECKS) return null;
+        donorChecks += 1;
+        if (this.isUsableSeedDonor(database, key)) return key;
+      }
+      return null;
+    };
+
+    const exactMatch = firstUsableBranch(headCommit);
+    if (exactMatch) return exactMatch;
+    branchesByCommit.delete(headCommit);
+    if (branchesByCommit.size === 0) return null;
+
+    const rankedCommits = await this.rankCommitsByTimeProximity(headCommit, [...branchesByCommit.keys()], signal);
     let best: { key: string; distance: number } | null = null;
-    for (const { key, commit } of candidates) {
+    let probes = 0;
+    for (const commit of rankedCommits) {
+      if (probes >= MAX_SEED_DISTANCE_PROBES || donorChecks >= MAX_SEED_DONOR_CHECKS) break;
       throwIfOperationAborted(signal);
+      const key = firstUsableBranch(commit);
+      if (!key) continue;
+      probes += 1;
       let distance: number;
       try {
         const counts = await runGit(
           this.materializedProjectRoot,
-          ["rev-list", "--left-right", "--count", `${commit}...${indexedCommit}`],
+          ["rev-list", "--left-right", "--count", `${commit}...${headCommit}`],
           { signal },
         );
         const [ahead, behind] = counts.split(/\s+/u).map(Number);
@@ -2538,9 +2571,56 @@ export class Indexer {
         continue;
       }
       if (!Number.isFinite(distance)) continue;
-      if (!best || distance < best.distance) best = { key, distance };
+      if (!best || distance < best.distance || (distance === best.distance && key < best.key)) best = { key, distance };
     }
     return best?.key ?? null;
+  }
+
+  private isUsableSeedDonor(database: Database, key: string): boolean {
+    if (!this.hasCallEdgeRecord(key)) return false;
+    const namespaceSuffix = `_${hashContent(key).slice(0, 16)}`;
+    if (database.getBranchChunkIds(key).some((chunkId) => chunkId.endsWith(namespaceSuffix))) return false;
+    return this.hasUnnamespacedSymbols(database, key);
+  }
+
+  /**
+   * Orders commits by how close their commit time is to HEAD's, as a cheap
+   * stand-in for graph distance, using batched rev-list calls. Commits missing
+   * from the repository are dropped. Ties fall back to the commit hash.
+   */
+  private async rankCommitsByTimeProximity(
+    headCommit: string,
+    commits: string[],
+    signal?: AbortSignal,
+  ): Promise<string[]> {
+    const commitTimes = new Map<string, number>();
+    const lookups = [headCommit, ...commits];
+    for (let start = 0; start < lookups.length; start += SEED_COMMIT_TIME_BATCH) {
+      let output: string;
+      try {
+        output = await runGit(
+          this.materializedProjectRoot,
+          ["rev-list", "--no-walk", "--ignore-missing", "--format=%H %ct", ...lookups.slice(start, start + SEED_COMMIT_TIME_BATCH)],
+          { signal },
+        );
+      } catch (error: unknown) {
+        throwIfOperationAborted(signal);
+        this.logger.debug("Skipping seed candidates whose commit times could not be read", { error: getErrorMessage(error) });
+        continue;
+      }
+      for (const line of output.split("\n")) {
+        const match = /^([0-9a-f]{40}|[0-9a-f]{64}) (\d+)$/u.exec(line.trim().toLowerCase());
+        if (match) commitTimes.set(match[1], Number(match[2]));
+      }
+    }
+    const headTime = commitTimes.get(headCommit);
+    const proximity = (commit: string): number => {
+      const time = commitTimes.get(commit) ?? 0;
+      return Math.abs(time - (headTime ?? time));
+    };
+    return commits
+      .filter((commit) => commitTimes.has(commit))
+      .sort((left, right) => proximity(left) - proximity(right) || (left < right ? -1 : left > right ? 1 : 0));
   }
 
   /**

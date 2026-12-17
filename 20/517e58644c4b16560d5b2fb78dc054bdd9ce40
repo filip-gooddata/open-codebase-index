@@ -1,0 +1,43 @@
+src/indexer/index.ts
+  s_1e059bb44eb805::t_0a15191d64b6b2 40,4448-4468
+src/utils/auto-index.ts
+  s_1e059bb44eb805::t_c9aa02c1ccfa30 87,120-126,1152,1159,1165,1170-1175,1179-1180,1252,1260-1261,1271-1272,1292,1333-1349,1354-1355,1358-1363,1366-1391,1394,1398
+tests/auto-index-shared-refresh-wait.test.ts
+  s_4db4441e9e4dff::t_acff1705cbf9ed 1-133
+tests/auto-index-wait-ms.test.ts
+  s_1e059bb44eb805::t_e88e0ac1225c40 7,132-133,145-357
+tests/publication-signature.test.ts
+  s_52203834ae8b9a::t_97c5756aca417f 1-83
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "20517e58644c4b16560d5b2fb78dc054bdd9ce40",
+  "prompts": {},
+  "sessions": {
+    "s_1e059bb44eb805": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e91522d1-8db8-4d47-b114-aa90eb90a73d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    },
+    "s_4db4441e9e4dff": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27473-4812-7ce0-91ff-27994b1527d9",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    },
+    "s_52203834ae8b9a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a273d5-b4c5-70a2-b4fb-f4bafaf1785e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

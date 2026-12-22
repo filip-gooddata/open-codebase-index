@@ -178,15 +178,24 @@ for primary_path in "$primary_checkout" "$primary_checkout/" "../../../elsewhere
   printf '{ "checkouts": { "primary": { "path": "%s" } } }\n' "$primary_path" >"$idle_parent/primary/.git/codebase-index/config.json"
   expect_eq "the configured primary worktree is exempt: $primary_path" "--host claude" "$(run_mcp_in "$BO/elsewhere" --host claude)"
 done
+if [ -d "$BO/ELSEWHERE" ]; then
+  expect_eq "the primary is exempt when entered with different letter case" "--host claude" "$(run_mcp_in "$BO/ELSEWHERE" --host claude)"
+else
+  skip "the primary is exempt when entered with different letter case" "case-sensitive filesystem"
+fi
 rm "$HOME/primary-link"
+for broken_config in '{' '{ "checkouts": { "primary": { "path": "/nonexistent/primary" } } }'; do
+  printf '%s\n' "$broken_config" >"$idle_parent/primary/.git/codebase-index/config.json"
+  expect_eq "no usable primary path, no exemption: $broken_config" "--host claude --mcp-idle-timeout 120" "$(run_mcp_in "$BO/elsewhere" --host claude)"
+done
 mkdir -p "$idle_parent/topic/a/b" "$BO/elsewhere/a"
 printf '{ "knowledgeBases": ["%s"], "checkouts": { "primary": { "path": "%s" } } }\n' "$(cd "$idle_parent/topic" && pwd -P)" "$primary_checkout" >"$idle_parent/primary/.git/codebase-index/config.json"
 expect_eq "a subdirectory of a linked worktree gets the timeout" "--host claude --mcp-idle-timeout 120" "$(run_mcp_in "$idle_parent/topic/a/b" --host claude)"
 expect_eq "a subdirectory of the primary worktree is exempt" "--host claude" "$(run_mcp_in "$BO/elsewhere/a" --host claude)"
 expect_eq "outside a repository nothing changes" "--host claude" "$(run_mcp_in / --host claude)"
 topic_pointer="$(cat "$idle_parent/topic/.git")"
-printf 'gitdir: ../primary/.git/worktrees/%s\n' "${topic_pointer##*/}" >"$idle_parent/topic/.git"
-expect_eq "a relative gitdir is resolved from the worktree" "--host claude --mcp-idle-timeout 120" "$(run_mcp_in "$idle_parent/topic/a" --host claude)"
+printf 'gitdir: ../primary/.git/worktrees/%s' "${topic_pointer##*/}" >"$idle_parent/topic/.git"
+expect_eq "a relative gitdir without a final newline is resolved from the worktree" "--host claude --mcp-idle-timeout 120" "$(run_mcp_in "$idle_parent/topic/a" --host claude)"
 printf '%s\n' "$topic_pointer" >"$idle_parent/topic/.git"
 expect_eq "other worktrees are not exempt" "--host claude --mcp-idle-timeout 120" "$(run_mcp_in "$idle_parent/topic" --host claude)"
 expect_eq "an explicit timeout wins" "--host claude --mcp-idle-timeout 0" "$(run_mcp_in "$idle_parent/topic" --host claude --mcp-idle-timeout 0)"
@@ -418,7 +427,7 @@ expect_eq "rebuild forces the primary (the main worktree), then indexes each oth
 CBI index --host claude --project $W cwd=$W git_dir=unset" "$(calls)"
 # Another process holding the flock keeps a rebuild out; once it is gone the lock is free.
 : >"$RB/calls"
-perl -MFcntl=:flock -e 'open(my $f, ">>", $ARGV[0]) or die; flock($f, LOCK_EX) or die; open(my $m, ">", $ARGV[1]); print $m "held\n"; close $m; sleep 3' \
+perl -MFcntl=:flock -e 'open(my $f, ">>", $ARGV[0]) or die; flock($f, LOCK_EX) or die; open(my $m, ">", $ARGV[1]); print $m "held\n"; close $m; sleep 60' \
   "$RB/rebuild.flock" "$T/held" &
 holder=$!
 wait_for "$T/held" held
@@ -577,7 +586,7 @@ expect_eq "check skips a missing path and a repository without config, checks th
 expect_match "check logs the repository without config" "skipped $NR: no repository config" "$(cat "$CK/logs/check.log")"
 ck_run "$W"
 expect_eq "check takes checkouts as arguments" "0 1" "$? $(ck_calls 'prune --json')"
-perl -MFcntl=:flock -e 'open(my $f, ">>", $ARGV[0]) or die; flock($f, LOCK_EX) or die; open(my $m, ">", $ARGV[1]); print $m "held\n"; close $m; sleep 3' \
+perl -MFcntl=:flock -e 'open(my $f, ">>", $ARGV[0]) or die; flock($f, LOCK_EX) or die; open(my $m, ">", $ARGV[1]); print $m "held\n"; close $m; sleep 60' \
   "$CK/rebuild.flock" "$T/ck-held" &
 holder=$!
 wait_for "$T/ck-held" held
@@ -658,7 +667,7 @@ sched install "$W" >/dev/null 2>&1
 expect_eq "a second schedule install lists the checkout once" "0 1" "$? $(grep -c . "$LX/home/check.conf")"
 out="$(sched status 2>&1)"
 expect_match "schedule status lists the units and the checked checkouts" "ocbi-check.timer: .*checked daily .*$W" "$(printf '%s' "$out" | tr '\n' ' ')"
-perl -MFcntl=:flock -e 'open(my $f, ">>", $ARGV[0]) or die; flock($f, LOCK_EX) or die; open(my $m, ">", $ARGV[1]); print $m "held\n"; close $m; sleep 3' \
+perl -MFcntl=:flock -e 'open(my $f, ">>", $ARGV[0]) or die; flock($f, LOCK_EX) or die; open(my $m, ">", $ARGV[1]); print $m "held\n"; close $m; sleep 60' \
   "$LX/home/rebuild.flock" "$T/sched-held" &
 holder=$!
 wait_for "$T/sched-held" held
@@ -752,7 +761,7 @@ expect_eq "schedule install on macOS reloads both agents" "0 bootout gui/$uid/or
 bootstrap gui/$uid $MX/agents/org.example.ocbi.rebuild.plist
 bootout gui/$uid/org.example.ocbi.check
 bootstrap gui/$uid $MX/agents/org.example.ocbi.check.plist" "$? $(cat "$T/launchctl.calls")"
-perl -MFcntl=:flock -e 'open(my $f, ">>", $ARGV[0]) or die; flock($f, LOCK_EX) or die; open(my $m, ">", $ARGV[1]); print $m "held\n"; close $m; sleep 3' \
+perl -MFcntl=:flock -e 'open(my $f, ">>", $ARGV[0]) or die; flock($f, LOCK_EX) or die; open(my $m, ">", $ARGV[1]); print $m "held\n"; close $m; sleep 60' \
   "$MX/home/rebuild.flock" "$T/msched-held" &
 holder=$!
 wait_for "$T/msched-held" held

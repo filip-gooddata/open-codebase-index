@@ -534,6 +534,45 @@ test("a process listing error uses the configured state directory and honors a z
   assert.equal(incidents(), "");
 });
 
+/** Runs the monitor with a listing command that hangs for its first `hangs` calls. */
+function runWithHangingPs(nowMs, hangs, { now = ["--now", new Date(nowMs).toISOString()], timeoutMs = 1500 } = {}) {
+  const bin = path.join(dir, "ps.sh");
+  const calls = path.join(dir, "ps-calls");
+  fs.rmSync(calls, { force: true });
+  fs.writeFileSync(bin, `#!/bin/sh\necho x >> '${calls}'\n[ "$(wc -l < '${calls}')" -le ${hangs} ] && exec sleep 30\necho '1 Wed Dec 16 09:00:00 2026 0:00.01 100 /sbin/launchd'\n`, { mode: 0o755 });
+  const run = () => execFileSync(process.execPath, [MONITOR, "--config", configPath, ...now, "--ps-bin", bin, "--ps-timeout-ms", String(timeoutMs)], {
+    encoding: "utf-8", stdio: "pipe", env: { ...process.env, OCBI_HOME: path.join(dir, "ocbi-home") },
+  });
+  return { run, calls: () => fs.readFileSync(calls, "utf-8").trim().split("\n").length };
+}
+
+test("a listing that times out once is retried and the run succeeds", () => {
+  const { run, calls } = runWithHangingPs(T0, 1);
+  run();
+  assert.equal(calls(), 2);
+  assert.equal(incidents(), "");
+  assert.deepEqual(notifications(), []);
+});
+
+test("a run is dated after its listing, not before", () => {
+  const before = Date.now();
+  runWithHangingPs(before, 1, { now: [] }).run();
+  assert.ok(JSON.parse(fs.readFileSync(path.join(state, "state.json"), "utf-8")).lastRunMs >= before + 1500);
+});
+
+test("timeouts separated by sleep never alert, and three close together alert once", () => {
+  const fail = (ms) => assert.throws(() => runWithHangingPs(ms, 99, { timeoutMs: 200 }).run());
+  for (const minutes of [0, 50, 68]) fail(T0 + minutes * MIN);
+  assert.equal(incidents().match(/RUN-FAILED/g).length, 1);
+  assert.deepEqual(notifications(), []);
+  fail(T0 + 69 * MIN);
+  assert.deepEqual(notifications(), []);
+  fail(T0 + 70 * MIN);
+  fail(T0 + 71 * MIN);
+  assert.equal(notifications().length, 1);
+  assert.match(notifications()[0], /keep timing out/);
+});
+
 test("an incident retries a failed notification only while the condition persists", () => {
   failFirstNotification();
   fs.rmSync(index, { recursive: true });

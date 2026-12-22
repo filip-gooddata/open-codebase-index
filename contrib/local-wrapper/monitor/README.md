@@ -5,8 +5,8 @@ wrong, as it happens. It is meant to run every minute from launchd (or a systemd
 and it is read-only: it never repairs, prunes or indexes. It also never runs `ocbi status`, an
 index or any other package command. Each run reads a few small files per store, takes one
 `ps` listing and, on macOS, reads the memory footprint of the package processes (see
-[Memory](#memory)). The process listing can take up to 30 seconds under load before the monitor
-reports a timeout. State usually stays at a few tens of KB.
+[Memory](#memory)). The process listing can take up to 30 seconds under load, and is tried once
+more when it times out. State usually stays at a few tens of KB.
 
 Requirements: Node.js 18 or newer (the package's own Node.js works), and optionally the `notify`
 piece's `ocbi-notify.sh`. On macOS the memory footprint uses `/usr/bin/perl`, which macOS ships.
@@ -147,7 +147,9 @@ disposable Node.js process holding 384 MiB and checks the monitor's footprint ag
 `footprint(1)`.
 
 If a scheduled check fails, the monitor records `RUN-FAILED` in `incidents.log` and sends a
-fixed alert once per distinct consecutive failure. A successful check re-arms it. If the
+fixed alert once per distinct consecutive failure. A successful check re-arms it. Time asleep
+counts toward a check's time limit, so one interrupted by sleep times out on wake. A timeout
+therefore alerts only when three runs in a row time out, each within five minutes of the last. If the
 configuration cannot load, logs go to `$OCBI_HOME/monitor` and the default notifier is used
 unless the configuration still specifies a notifier or explicitly disables it. Check
 `launchd.log` for startup errors. Dry runs and configuration checks never send notifications.

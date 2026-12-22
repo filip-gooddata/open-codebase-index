@@ -23,7 +23,8 @@
 //
 // --dry-run       evaluate and print the verdict as JSON; no state, log or notification is written
 // --check-config  print the resolved configuration and exit
-// Test seams: --now ISO, --ps-file PATH (ps output to read instead of running ps) and
+// Test seams: --now ISO, --ps-file PATH (ps output to read instead of running ps), --ps-bin PATH
+// and --ps-timeout-ms N (the listing command to run instead of ps, and its time limit) and
 // --footprint-file PATH (footprint helper output to read instead of running it; without it, a
 // --ps-file run measures resident memory).
 
@@ -66,6 +67,11 @@ const DEFAULT_PROCESS_MATCH = ["/node_modules/open-codebase-index/dist/", "/node
 const MEMORY_METRICS = ["auto", "rss"];
 const MAX_FOOTPRINT_PIDS = 512;
 const PERL = "/usr/bin/perl";
+const PS_TIMEOUT_MS = 30_000;
+// Child process time limits count time asleep, so a check that was running when the machine went
+// to sleep times out on wake. Only timeouts in several runs close together mean checks are stuck.
+const TIMEOUT_ALERT_RUNS = 3;
+const TIMEOUT_STREAK_GAP_MS = 5 * 60_000;
 
 // ---------------------------------------------------------------------------------------------
 // Configuration
@@ -198,19 +204,29 @@ export function parsePs(text, nowMs) {
   return rows;
 }
 
+/** Runs `check` again, once, when it times out: a sleep during the first attempt expires its limit. */
+function retryTimeout(check) {
+  try {
+    return check();
+  } catch (error) {
+    if (error?.code !== "ETIMEDOUT") throw error;
+    return check();
+  }
+}
+
 function readProcesses(options, nowMs) {
   const text = options.psFile
     ? fs.readFileSync(options.psFile, "utf-8")
-    : execFileSync("/bin/ps", ["-axww", "-o", "pid=,lstart=,time=,rss=,command="], {
+    : retryTimeout(() => execFileSync(options.psBin ?? "/bin/ps", ["-axww", "-o", "pid=,lstart=,time=,rss=,command="], {
       encoding: "utf-8",
       // The background job can wait seconds to start ps. An absolute start time keeps
       // that delay out of the identity check, even across a daylight-saving transition.
       env: { LC_ALL: "C", TZ: "UTC0", PATH: "/usr/bin:/bin" },
       // Background jobs can be throttled while the machine is under load.
-      timeout: 30_000,
+      timeout: options.psTimeoutMs ?? PS_TIMEOUT_MS,
       maxBuffer: 16 * 1024 * 1024,
       stdio: ["ignore", "pipe", "ignore"],
-    });
+    }));
   const rows = parsePs(text, nowMs);
   if (!options.psFile && !rows.length) throw new Error("ps returned no readable process rows");
   return rows;
@@ -1000,6 +1016,8 @@ export function run(argv, env = process.env, out = process.stdout) {
     else if (arg === "--check-config") options.checkConfig = true;
     else if (arg === "--now") options.now = argv[++i];
     else if (arg === "--ps-file") options.psFile = argv[++i];
+    else if (arg === "--ps-bin") options.psBin = argv[++i];
+    else if (arg === "--ps-timeout-ms") options.psTimeoutMs = Number(argv[++i]);
     else if (arg === "--footprint-file") options.footprintFile = argv[++i];
     else if (arg === "--help" || arg === "-h") {
       out.write("Usage: ocbi-monitor.mjs [--config PATH] [--state-dir PATH] [--dry-run] [--check-config]\n");
@@ -1042,12 +1060,16 @@ export function run(argv, env = process.env, out = process.stdout) {
         const attempts = recentAttempts(previous?.attempts, nowMs);
         const normalAttempts = recentAttempts(readState(dir)?.notifications, nowMs);
         const notifier = typeof script === "string" && checkNotifier(script);
-        const failure = { message, attempts, delivered: false };
+        const timedOut = error.code === "ETIMEDOUT";
+        const inStreak = nowMs - (previous?.failedMs ?? -Infinity) <= TIMEOUT_STREAK_GAP_MS;
+        const timeouts = timedOut ? (inStreak ? previous.timeouts ?? 0 : 0) + 1 : 0;
+        const failure = { message, attempts, delivered: false, failedMs: nowMs, timeouts };
         fs.writeFileSync(marker, JSON.stringify(failure), { mode: 0o600 });
-        if (notifier?.ok && attempts.length + normalAttempts.length < limit) {
+        const alertDue = !timedOut || timeouts >= TIMEOUT_ALERT_RUNS;
+        if (alertDue && notifier?.ok && attempts.length + normalAttempts.length < limit) {
           attempts.push(nowMs);
-          const body = error.code === "ETIMEDOUT"
-            ? "A system check timed out. The monitor will try again on its next run."
+          const body = timedOut
+            ? "System checks keep timing out. The monitor will try again on its next run."
             : "Check the monitor configuration and incident log.";
           failure.delivered = notify(notifier.path, "OCBI monitor stopped checking", body, logFile, stamp, "monitor");
           fs.writeFileSync(marker, JSON.stringify(failure), { mode: 0o600 });
@@ -1076,7 +1098,7 @@ function runChecks(options, config, out) {
     out.write(`${JSON.stringify({ ...config, stores, memory, notifier }, null, 2)}\n`);
     return 0;
   }
-  const nowMs = options.now ? Date.parse(options.now) : Date.now();
+  let nowMs = options.now ? Date.parse(options.now) : Date.now();
   if (!Number.isFinite(nowMs)) throw new Error("--now must be an ISO time");
 
   const statePath = path.join(config.stateDir, "state.json");
@@ -1089,6 +1111,8 @@ function runChecks(options, config, out) {
   try {
     const previous = readState(config.stateDir);
     const processes = readProcesses(options, nowMs);
+    // The listing can span a sleep. Date the run after it, so the gap restarts sustained checks.
+    if (!options.now) nowMs = Date.now();
     const pids = processes.filter((row) => isPackageProcess(row, config.processMatch)).map((row) => row.pid);
     const footprints = readFootprints(config, options, pids);
     const { conditions, next, notes, metrics } = evaluate(config, previous, { nowMs, processes, footprints });

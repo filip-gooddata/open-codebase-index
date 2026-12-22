@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The local health monitor no longer sends "OCBI monitor stopped checking" when the machine sleeps during a check. It retries a timed-out process listing once, and alerts only when three runs close together time out.
+
 ## [0.38.2-gd.18] - 2026-12-17
 
 Fork release on top of 0.38.2-gd.17. The storage format and native module are unchanged.

@@ -1,0 +1,23 @@
+contrib/local-wrapper/monitor/README.md
+  s_833db0303bc5ba::t_05fd4f7e7f958e 152-153
+contrib/local-wrapper/monitor/ocbi-monitor.mjs
+  s_833db0303bc5ba::t_d8a342a9cce88e 1039,1064,1109-1110
+contrib/local-wrapper/monitor/test/ocbi-monitor.test.mjs
+  s_833db0303bc5ba::t_e5f54a98257131 576-605
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "49a75cac2e8f5ec2f10267ba019bd419598e0338",
+  "prompts": {},
+  "sessions": {
+    "s_833db0303bc5ba": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e98b1043-7bdd-466f-8ec4-5833f92d66e1",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

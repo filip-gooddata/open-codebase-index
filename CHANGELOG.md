@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The local `ocbi-mcp` launcher now releases idle engines in every linked worktree after two minutes, except the primary checkout named in the repository config. The `mcp-idle-worktrees.conf` list is no longer needed or read.
+
 ### Fixed
 
 - The local health monitor no longer sends "OCBI monitor stopped checking" when the machine sleeps during a check. It retries a timed-out process listing once, and alerts only when three runs close together time out.

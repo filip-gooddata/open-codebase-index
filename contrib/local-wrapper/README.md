@@ -59,27 +59,19 @@ chosen at install time.
 
 ## Release idle worktree engines
 
-Each active MCP engine can hold a separate copy of a large index in memory.
-If you keep temporary linked worktrees under a dedicated folder, you can have
-the launcher pass [an idle timeout](../../docs/configuration.md#mcp-engine-idle-timeout)
-for those sessions. The connection stays open and the next request wakes the
-engine. File watching pauses while the engine sleeps, so keep checkouts that
-need continuous watching outside these folders.
+Each active MCP engine can hold a separate copy of a large index in memory, so
+in every linked worktree the launcher passes
+[an idle timeout](../../docs/configuration.md#mcp-engine-idle-timeout) of two
+minutes. The connection stays open and the next request wakes the engine. File
+watching pauses while the engine sleeps, and the engine picks up missed changes
+when it wakes.
 
-Create `$OCBI_HOME/mcp-idle-worktrees.conf` with one line per folder. For example,
-to release an engine after two idle minutes in any linked worktree directly
-under `/home/me/topic branches`, use
-
-```text
-120 /home/me/topic branches
-```
-
-Use a positive number of seconds (1–999999), a space and the absolute physical
-parent path without a trailing slash. The first valid matching line wins.
-Paths are literal. The launcher checks the file at startup only for
-`ocbi-mcp --host claude` and `ocbi-mcp --host codex` from a linked worktree
-root. Explicit project or timeout arguments pass through unchanged. Remove the
-line to restore the default for new sessions.
+The worktree the repository config names in `checkouts.primary.path` is
+exempt, so it can keep watching files. Write that path without symbolic links.
+Ordinary clones are not affected either. The timeout applies only to
+`ocbi-mcp --host claude` and `ocbi-mcp --host codex` started from a worktree
+root: explicit project or timeout arguments pass through unchanged. An
+`$OCBI_HOME/mcp-idle-worktrees.conf` from an earlier version is ignored.
 
 ## Configure a repository
 

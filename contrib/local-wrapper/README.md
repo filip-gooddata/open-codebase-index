@@ -67,10 +67,10 @@ watching pauses while the engine sleeps, and the engine picks up missed changes
 when it wakes.
 
 The worktree the repository config names in `checkouts.primary.path` is
-exempt, so it can keep watching files. Write that path without symbolic links.
+exempt, so it can keep watching files.
 Ordinary clones are not affected either. The timeout applies only to
-`ocbi-mcp --host claude` and `ocbi-mcp --host codex` started from a worktree
-root: explicit project or timeout arguments pass through unchanged. An
+`ocbi-mcp --host claude` and `ocbi-mcp --host codex` started anywhere in the
+worktree: explicit project or timeout arguments pass through unchanged. An
 `$OCBI_HOME/mcp-idle-worktrees.conf` from an earlier version is ignored.
 
 ## Configure a repository

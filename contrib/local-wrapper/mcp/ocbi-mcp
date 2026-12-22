@@ -6,14 +6,35 @@
 # In a linked worktree, release the engine's memory after two idle minutes. The next request wakes
 # it. The checkout the repository config names as primary keeps running, since it may watch files.
 # Only the plugins' plain, cwd-based invocations get the timeout.
+
+# The physical path of checkouts.primary.path in common dir $1: absolute, ~/ or relative to it.
+primary_checkout() {
+  [ -f "$1/codebase-index/config.json" ] || return 0
+  "@NODE@" -e '
+    const [common] = process.argv.slice(1), fs = require("fs"), path = require("path");
+    try {
+      const file = path.join(common, "codebase-index", "config.json");
+      const p = JSON.parse(fs.readFileSync(file, "utf8")).checkouts.primary.path;
+      const home = p === "~" || p.startsWith("~/") ? path.join(require("os").homedir(), p.slice(1)) : p;
+      process.stdout.write(fs.realpathSync(path.resolve(common, home)));
+    } catch {}
+  ' "$1"
+}
+
 if [ "$#" -eq 2 ] && [ "$1" = --host ] && { [ "$2" = claude ] || [ "$2" = codex ]; } &&
-   [ -f .git ] && [ ! -L .git ] &&
-   IFS= read -r pointer <.git && [ "${pointer#gitdir: }" != "$pointer" ] &&
-   gitdir=${pointer#gitdir: } && [ -f "$gitdir/commondir" ] &&
-   IFS= read -r common <"$gitdir/commondir" && checkout=$(pwd -P); then
-  case "$common" in /*) ;; *) common=$gitdir/$common ;; esac
-  if ! grep -qsF "\"$checkout\"" "$common/codebase-index/config.json"; then
-    set -- "$@" --mcp-idle-timeout 120
+   checkout=$(pwd -P); then
+  while [ ! -e "$checkout/.git" ] && [ -n "$checkout" ]; do checkout=${checkout%/*}; done
+  if [ -f "$checkout/.git" ] && [ ! -L "$checkout/.git" ] &&
+     IFS= read -r pointer <"$checkout/.git" && [ "${pointer#gitdir: }" != "$pointer" ]; then
+    gitdir=${pointer#gitdir: }
+    case "$gitdir" in /*) ;; *) gitdir=$checkout/$gitdir ;; esac
+    if [ -f "$gitdir/commondir" ] && IFS= read -r common <"$gitdir/commondir"; then
+      case "$common" in /*) ;; *) common=$gitdir/$common ;; esac
+      common=$(cd "$common" 2>/dev/null && pwd -P) || common=
+      if [ -n "$common" ] && [ "$(primary_checkout "$common")" != "$checkout" ]; then
+        set -- "$@" --mcp-idle-timeout 120
+      fi
+    fi
   fi
 fi
 exec "@NODE@" "@OCBI_HOME@/pkg/node_modules/open-codebase-index/dist/cli.js" "$@"

@@ -1036,7 +1036,7 @@ export function run(argv, env = process.env, out = process.stdout) {
         if (fs.existsSync(marker)) fs.unlinkSync(marker);
       }
     }
-    return result;
+    return result ?? 0;
   } catch (error) {
     if (options.dryRun || options.checkConfig) throw error;
     const raw = config ?? tryReadJson(configPath);
@@ -1061,7 +1061,7 @@ export function run(argv, env = process.env, out = process.stdout) {
         const normalAttempts = recentAttempts(readState(dir)?.notifications, nowMs);
         const notifier = typeof script === "string" && checkNotifier(script);
         const timedOut = error.code === "ETIMEDOUT";
-        const inStreak = nowMs - (previous?.failedMs ?? -Infinity) <= TIMEOUT_STREAK_GAP_MS;
+        const inStreak = nowMs - (previous?.failedMs ?? -Infinity) <= Math.max(TIMEOUT_STREAK_GAP_MS, 3000 * (config?.intervalSeconds ?? 60));
         const timeouts = timedOut ? (inStreak ? previous.timeouts ?? 0 : 0) + 1 : 0;
         const failure = { message, attempts, delivered: false, failedMs: nowMs, timeouts };
         fs.writeFileSync(marker, JSON.stringify(failure), { mode: 0o600 });
@@ -1106,7 +1106,8 @@ function runChecks(options, config, out) {
   if (!options.dryRun) {
     fs.mkdirSync(config.stateDir, { recursive: true, mode: 0o700 });
     release = acquireRunLock(config.stateDir, nowMs);
-    if (!release) return 0;
+    // Another run holds the lock. This one checked nothing, so it must not clear a failure.
+    if (!release) return null;
   }
   try {
     const previous = readState(config.stateDir);

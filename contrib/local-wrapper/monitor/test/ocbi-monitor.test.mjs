@@ -573,6 +573,36 @@ test("timeouts separated by sleep never alert, and three close together alert on
   assert.match(notifications()[0], /keep timing out/);
 });
 
+test("timeouts alert on the third run with a long interval", () => {
+  writeConfig({ intervalSeconds: 600 });
+  for (const [i, sent] of [0, 0, 1].entries()) {
+    assert.throws(() => runWithHangingPs(T0 + i * 10 * MIN, 99, { timeoutMs: 200 }).run());
+    assert.equal(notifications().length, sent);
+  }
+});
+
+test("a run skipped by the lock keeps the timeout streak", () => {
+  const lock = path.join(state, "run.lock");
+  for (let i = 0; i < 3; i++) {
+    assert.throws(() => runWithHangingPs(T0 + i * MIN, 99, { timeoutMs: 200 }).run());
+    fs.writeFileSync(lock, `${process.pid} ${T0}\n`);
+    runMonitor(T0 + i * MIN);
+    assert.ok(fs.existsSync(path.join(state, "run-failed.json")));
+    fs.rmSync(lock);
+  }
+  assert.equal(notifications().length, 1);
+});
+
+test("a failure marker from an older version starts a new timeout streak", () => {
+  fs.mkdirSync(state, { recursive: true });
+  const message = `spawnSync ${path.join(dir, "ps.sh")} ETIMEDOUT`;
+  fs.writeFileSync(path.join(state, "run-failed.json"), JSON.stringify({ message, attempts: [], delivered: false }));
+  for (const [i, sent] of [0, 0, 1].entries()) {
+    assert.throws(() => runWithHangingPs(T0 + i * MIN, 99, { timeoutMs: 200 }).run());
+    assert.equal(notifications().length, sent);
+  }
+});
+
 test("an incident retries a failed notification only while the condition persists", () => {
   failFirstNotification();
   fs.rmSync(index, { recursive: true });

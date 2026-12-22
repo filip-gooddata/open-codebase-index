@@ -149,7 +149,8 @@ disposable Node.js process holding 384 MiB and checks the monitor's footprint ag
 If a scheduled check fails, the monitor records `RUN-FAILED` in `incidents.log` and sends a
 fixed alert once per distinct consecutive failure. A successful check re-arms it. Time asleep
 counts toward a check's time limit, so one interrupted by sleep times out on wake. A timeout
-therefore alerts only when three runs in a row time out, each within five minutes of the last. If the
+therefore alerts only when three runs in a row time out, each within five minutes of the last (or
+within three times `intervalSeconds`, when that is longer). If the
 configuration cannot load, logs go to `$OCBI_HOME/monitor` and the default notifier is used
 unless the configuration still specifies a notifier or explicitly disables it. Check
 `launchd.log` for startup errors. Dry runs and configuration checks never send notifications.

@@ -52,7 +52,8 @@ describe("estimateSeedDistances", () => {
         counts.set(`${tip} ${head}`, left + right);
       }
     }
-  });
+    // Over a hundred Git processes: more than the default hook limit on a loaded machine.
+  }, 60_000);
 
   afterAll(() => {
     fs.rmSync(tempDir, { recursive: true, force: true });

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.38.2-gd.19] - 2026-12-23
+
+Fork release on top of 0.38.2-gd.18. Existing stores stay readable and no forced rebuild is needed. The native module changed.
+
 ### Added
 
 - Retrieval no longer waits minutes for a refresh when the store already holds a usable catalog. After `indexing.fallbackAfterMs` (default 15000, `0` for at once), tools answer from the branch's own last complete index or, in a new worktree, from the nearest indexed branch, while the refresh goes on. Every file in the answer is checked against this checkout, and files that differ are left out. Such an answer starts with an `INDEX WARNING` that names the catalog, its commit and the left-out files, and structured results add an optional `indexFallback` field. `pr_impact`, the CLI, structural mode, global scope and SCIP keep waiting, and broken, incompatible or unmigrated stores and failed batches still fail at once.

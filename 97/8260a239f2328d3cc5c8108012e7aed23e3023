@@ -1,0 +1,43 @@
+CHANGELOG.md
+  s_039f1ba1c497f2::t_86f29797de33a8 27-28
+native/src/hasher.rs
+  s_039f1ba1c497f2::t_a6073d061c854c 11-15
+native/src/lib.rs
+  s_039f1ba1c497f2::t_5fb15777a15eaa 87-91
+src/documents/prepare.ts
+  s_039f1ba1c497f2::t_4fc8c595e34310 5,24-28
+src/native/binding.ts
+  s_039f1ba1c497f2::t_af57b443d2c699 91-93
+src/native/index.ts
+  s_039f1ba1c497f2::t_afbeefb8697bee 50
+src/native/parsing.ts
+  s_039f1ba1c497f2::t_bc5eba38638a31 62-66
+src/tools/architecture-context.ts
+  s_039f1ba1c497f2::t_2a4c7e390f0a3b 56-57,60-61,285,293-294,319,322,339,376,395,428,564,575,580
+src/tools/operations.ts
+  s_039f1ba1c497f2::t_877d00aa4d4e34 249,259,265,269-271,276,528,1374
+tests/pdf-indexer.test.ts
+  s_039f1ba1c497f2::t_898c18b8b28041 99
+tests/retrieval-fallback.test.ts
+  s_039f1ba1c497f2::t_680a42641a41a2 334-395
+src/indexer/fallback/catalog.ts
+  s_039f1ba1c497f2::t_53fa56c3a3819c 3,5-6,55-57,73,76-91,95-100,139,145-154,158,160
+src/indexer/index.ts
+  s_039f1ba1c497f2::t_643ce952b75016 33,181,4269-4277,4287,4313,4860-4872,6577,7093-7097,8454,8493,8717,9724,9759
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "978260a239f2328d3cc5c8108012e7aed23e3023",
+  "prompts": {},
+  "sessions": {
+    "s_039f1ba1c497f2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2203230a-22ba-4498-9e86-7ab632b0496d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

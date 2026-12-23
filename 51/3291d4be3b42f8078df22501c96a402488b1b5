@@ -1,0 +1,59 @@
+native/src/bindings/database.rs
+  s_15d5fc2a880496::t_54165093e32175 162-168
+native/src/db.rs
+  s_15d5fc2a880496::t_e598a80827ae9d 112-131
+src/adapters/mcp/register-tools.ts
+  s_15d5fc2a880496::t_d9c90ab548c043 60,96-105
+src/adapters/opencode/retrieval-tool.ts
+  s_15d5fc2a880496::t_505251a894f1ef 1-17
+src/adapters/opencode/tools.ts
+  s_15d5fc2a880496::t_5869f3eca52332 42,112,145,167,259,291,326,342,358,411,425
+src/adapters/shared/call-graph.ts
+  s_15d5fc2a880496::t_dfc48923b270cb 7,25,35,52
+src/adapters/shared/extension-core.ts
+  s_15d5fc2a880496::t_1b3a79b55cff51 53,151,164,208,243,272,298,318,342,376,389,401,414,443,462,479,499,509,519,528,538,553,563
+src/adapters/shared/retrieval-tools.ts
+  s_15d5fc2a880496::t_7e9a2926de605d 1-27
+src/config/defaults.ts
+  s_15d5fc2a880496::t_3ca8aeeb47300b 21
+src/config/schema.ts
+  s_15d5fc2a880496::t_b22457fcf4fd57 57-61,321-323
+src/indexer/branch-prune.ts
+  s_15d5fc2a880496::t_0bc3c49c901f77 7,9,21-22
+src/indexer/fallback-catalog.ts
+  s_15d5fc2a880496::t_1e194c2e6ecb0c 1-169
+src/indexer/index.ts
+  s_15d5fc2a880496::t_2f543033dbb571 62-68,1463-1486,1541-1542,1967-1984,1991,2572,2596,2763,4693-4852,5827-5828,6988,7678,7728,7780,8056-8059,8170,8254,9612,9805-9808,9880,10016-10018,10045-10051,10062,10086-10097,10128,10570-10573
+src/native/database.ts
+  s_15d5fc2a880496::t_2b6bc929309997 65-70
+src/tools/operation-runtime.ts
+  s_15d5fc2a880496::t_1cd7211cab66bb 17-18,208-212,217-218,222-241,248-251
+src/tools/operations.ts
+  s_15d5fc2a880496::t_ebe9c82c29fa88 56,250,257-259,317,329,344,392,473,502,526,555,578,582,597,629,670,679-681,933-934,961-964,1275
+src/tools/retrieval-fallback.ts
+  s_15d5fc2a880496::t_94ee3583133c0d 1-122
+src/utils/auto-index.ts
+  s_15d5fc2a880496::t_6c56958f40113a 4,77-84,95-101,142-143,246-250,345-347,398,586-629,632,1198-1328,1333-1334,1352-1370,1373-1375,1380,1384,1422-1423,1427-1432
+tests/fixtures/index-lock-holder.ts
+  s_15d5fc2a880496::t_a1297b2c1fd75d 1-11
+tests/mcp-server.test.ts
+  s_15d5fc2a880496::t_50d604cc376ac1 196
+tests/retrieval-fallback.test.ts
+  s_15d5fc2a880496::t_7657ee503947e0 1-641
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "513291d4be3b42f8078df22501c96a402488b1b5",
+  "prompts": {},
+  "sessions": {
+    "s_15d5fc2a880496": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7a23978e-7e10-4f9c-8c29-c8dc878550cd",
+        "model": "unknown"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

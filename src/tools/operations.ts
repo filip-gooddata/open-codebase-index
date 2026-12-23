@@ -53,6 +53,7 @@ import { getConfigPath, loadEditableConfig, loadRuntimeConfig, saveConfig } from
 import {
   AutoIndexRetrievalUnavailableError,
   ensureAutoIndexReadyForRetrieval,
+  getActiveRetrievalIndexer,
   configCache,
   getIndexBusyResult,
   getIndexerCacheKey,
@@ -246,13 +247,16 @@ function exactSymbolSearchResults(
   query: string,
   options: { limit?: number; fileType?: string; directory?: string },
   signal?: AbortSignal,
+  servesFile: (filePath: string) => boolean = () => true,
 ): SearchResult[] {
   const name = query.trim();
   const limit = options.limit ?? 5;
   throwIfOperationAborted(signal);
   const matching = symbols.filter((symbol) => {
     throwIfOperationAborted(signal);
-    return (symbol.id === name || symbolNameMatches(symbol, name)) && exactSymbolMatchesScope(symbol, projectRoot, options);
+    return (symbol.id === name || symbolNameMatches(symbol, name))
+      && exactSymbolMatchesScope(symbol, projectRoot, options)
+      && servesFile(symbol.filePath);
   });
   throwIfOperationAborted(signal);
   return matching
@@ -310,6 +314,7 @@ function resolveCallGraphSymbol(
   requestedFilePath?: string,
   requestedSymbolId?: string,
   signal?: AbortSignal,
+  servesFile: (filePath: string) => boolean = () => true,
 ): CallGraphSymbolResolution {
   throwIfOperationAborted(signal);
   const name = requestedName.trim();
@@ -321,7 +326,7 @@ function resolveCallGraphSymbol(
       throwIfOperationAborted(signal);
       return candidate.id === symbolId;
     });
-    if (symbol) {
+    if (symbol && servesFile(symbol.filePath)) {
       return resolvedSymbol(symbol, projectRoot, "symbolId");
     }
     return {
@@ -336,7 +341,7 @@ function resolveCallGraphSymbol(
 
   const nameCandidates = symbols.filter((symbol) => {
     throwIfOperationAborted(signal);
-    return symbolNameMatches(symbol, name);
+    return symbolNameMatches(symbol, name) && servesFile(symbol.filePath);
   });
   const matchingCandidates = filePath
     ? nameCandidates.filter((symbol) => {
@@ -384,9 +389,8 @@ export async function searchCodebase(
   control?: OperationControl,
 ): Promise<SearchResult[]> {
   await runOperationPhase(control, "waiting_for_index");
-  await ensureAutoIndexReadyForRetrieval(projectRoot, host, control);
+  const indexer = await ensureAutoIndexReadyForRetrieval(projectRoot, host, control);
   await runOperationPhase(control, "embedding_query");
-  const indexer = getIndexerForProject(projectRoot, host);
   return indexer.search(query, options.limit, {
     fileType: options.fileType,
     directory: options.directory,
@@ -466,9 +470,8 @@ export async function findSimilarCode(
   control?: OperationControl,
 ): Promise<Awaited<ReturnType<Indexer["findSimilar"]>>> {
   await runOperationPhase(control, "waiting_for_index");
-  await ensureAutoIndexReadyForRetrieval(projectRoot, host, control);
+  const indexer = await ensureAutoIndexReadyForRetrieval(projectRoot, host, control);
   await runOperationPhase(control, "embedding_query");
-  const indexer = getIndexerForProject(projectRoot, host);
   return indexer.findSimilar(code, options.limit, {
     fileType: options.fileType,
     directory: options.directory,
@@ -496,9 +499,8 @@ export async function implementationLookup(
   control?: OperationControl,
 ): Promise<SearchResult[]> {
   await runOperationPhase(control, "waiting_for_index");
-  await ensureAutoIndexReadyForRetrieval(projectRoot, host, control);
+  const indexer = await ensureAutoIndexReadyForRetrieval(projectRoot, host, control);
   const root = getProjectRoot(projectRoot, host);
-  const indexer = getIndexerForProject(root, host);
   return implementationLookupForIndexer(indexer, root, query, options, control);
 }
 
@@ -521,6 +523,7 @@ export async function implementationLookupForIndexer(
       query,
       options,
       control?.signal,
+      (filePath) => indexer.servesFile(filePath),
     );
     throwIfOperationAborted(control?.signal);
     return results;
@@ -549,10 +552,9 @@ export async function getCallGraphData(
   control?: OperationControl,
 ): Promise<CallGraphDataResult> {
   await runOperationPhase(control, "waiting_for_index");
-  await ensureAutoIndexReadyForRetrieval(projectRoot, host, control);
+  const indexer = await ensureAutoIndexReadyForRetrieval(projectRoot, host, control);
   await runOperationPhase(control, "resolving_graph");
   const root = getProjectRoot(projectRoot, host);
-  const indexer = getIndexerForProject(root, host);
   const result = await getCallGraphDataForIndexer(indexer, root, params, control);
   throwIfOperationAborted(control?.signal);
   return result;
@@ -573,11 +575,11 @@ export async function getSymbolTestEvidence(
     graph: (name, filePath) => getCallGraphData(root, host, { name, filePath, direction: "callers" }, control),
     indexedFiles: async () => {
       throwIfOperationAborted(control?.signal);
-      const files = await getIndexerForProject(root, host).getIndexedFilePathsForActiveBranch();
+      const files = await (await getActiveRetrievalIndexer(root, host)).getIndexedFilePathsForActiveBranch();
       throwIfOperationAborted(control?.signal);
       return files;
     },
-    lexicalFiles: (identifiers, allowedFiles) => getIndexerForProject(root, host).getKeywordFileCandidates(
+    lexicalFiles: async (identifiers, allowedFiles) => (await getActiveRetrievalIndexer(root, host)).getKeywordFileCandidates(
       identifiers, allowedFiles.map((filePath) => path.resolve(root, filePath)), TEST_DISCOVERY_MAX_FILES, {
         signal: control?.signal, heartbeat: control?.heartbeat, setPhase: control?.setPhase,
       },
@@ -592,9 +594,8 @@ export async function getApiImpactEvidence(
   control?: OperationControl,
 ): Promise<ApiImpactEvidence> {
   await runOperationPhase(control, "waiting_for_index");
-  await ensureAutoIndexReadyForRetrieval(projectRoot, host, control);
+  const indexer = await ensureAutoIndexReadyForRetrieval(projectRoot, host, control);
   const root = getProjectRoot(projectRoot, host);
-  const indexer = getIndexerForProject(root, host);
   const indexedFilePaths = await indexer.getIndexedFilePathsForActiveBranch();
   throwIfOperationAborted(control?.signal);
   return buildApiImpactEvidence(root, target, indexedFilePaths, control);
@@ -625,6 +626,7 @@ export async function getCallGraphDataForIndexer(
     params.filePath,
     params.symbolId,
     control?.signal,
+    (filePath) => indexer.servesFile(filePath),
   );
   const direction = params.direction === "callees" ? "callees" : "callers";
   if (resolution.status !== "resolved") {
@@ -665,18 +667,18 @@ export async function getCallGraphPath(
   control?: OperationControl,
 ): Promise<CallGraphPathResult> {
   await runOperationPhase(control, "waiting_for_index");
-  await ensureAutoIndexReadyForRetrieval(projectRoot, host, control);
+  const indexer = await ensureAutoIndexReadyForRetrieval(projectRoot, host, control);
   await runOperationPhase(control, "resolving_graph");
   const root = getProjectRoot(projectRoot, host);
-  const indexer = getIndexerForProject(root, host);
   const operationOptions = {
     signal: control?.signal,
     setPhase: control?.setPhase,
     heartbeat: control?.heartbeat,
   };
   const symbols = await indexer.getCallGraphSymbols(operationOptions);
-  const fromResolution = resolveCallGraphSymbol(symbols, root, from, fromFilePath, undefined, control?.signal);
-  const toResolution = resolveCallGraphSymbol(symbols, root, to, toFilePath, undefined, control?.signal);
+  const servesFile = (filePath: string): boolean => indexer.servesFile(filePath);
+  const fromResolution = resolveCallGraphSymbol(symbols, root, from, fromFilePath, undefined, control?.signal, servesFile);
+  const toResolution = resolveCallGraphSymbol(symbols, root, to, toFilePath, undefined, control?.signal, servesFile);
   if (fromResolution.status !== "resolved" || toResolution.status !== "resolved") {
     return { from: fromResolution, to: toResolution, path: [] };
   }
@@ -928,7 +930,8 @@ export async function getPrImpact(
   }
   if (!params.workingTree) {
     await runOperationPhase(control, "waiting_for_index");
-    await ensureAutoIndexReadyForRetrieval(projectRoot, host, control);
+    // The changed files are what a fallback would leave out, so impact waits for a current index.
+    await ensureAutoIndexReadyForRetrieval(projectRoot, host, control, { allowFallback: false });
   }
   await runOperationPhase(control, "analyzing_impact");
   const indexer = getIndexerForProject(projectRoot, host);
@@ -955,9 +958,11 @@ export async function getCodeCommunities(
   control?: OperationControl,
 ): Promise<import("./format-communities.js").CodeCommunitiesResult> {
   await runOperationPhase(control, "waiting_for_index");
-  await ensureAutoIndexReadyForRetrieval(projectRoot, host, control);
+  const indexer = await ensureAutoIndexReadyForRetrieval(projectRoot, host, control, {
+    // A named branch asks for that branch's own catalog.
+    allowFallback: params.branch === undefined || params.branch === null,
+  });
   await runOperationPhase(control, "analyzing_communities");
-  const indexer = getIndexerForProject(projectRoot, host);
   const operationOptions = {
     signal: control?.signal,
     setPhase: control?.setPhase,
@@ -1267,9 +1272,8 @@ export async function getArchitectureContext(
   control?: OperationControl,
 ): Promise<import("./architecture-context.js").ArchitectureContextResult> {
   await runOperationPhase(control, "waiting_for_index");
-  await ensureAutoIndexReadyForRetrieval(projectRoot, host, control);
+  const indexer = await ensureAutoIndexReadyForRetrieval(projectRoot, host, control);
   await runOperationPhase(control, "building_architecture");
-  const indexer = getIndexerForProject(projectRoot, host);
   const result = await getArchitectureContextForIndexer(
     indexer,
     getProjectRoot(projectRoot, host),

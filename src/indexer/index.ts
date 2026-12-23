@@ -59,6 +59,13 @@ import {
 } from "./vector-publication.js";
 import { getChunkGitBlame, type GitBlameMetadata } from "./git-blame.js";
 import { applyBranchPrune, BRANCH_PRUNE_ORPHAN_GC_PENDING_KEY, BRANCH_SEED_METADATA_PREFIXES, collectBranchPruneOrphans, planBranchPrune, withoutLiveCatalogs, type BranchPrunePlan, type BranchPruneResult } from "./branch-prune.js";
+import {
+  computeSymbolId,
+  FallbackView,
+  FILE_HASH_PAIRING_INCOMPLETE,
+  FILE_HASH_PAIRING_PREFIX,
+  type FallbackCatalog,
+} from "./fallback-catalog.js";
 import { listWorktreeCatalogIdentities } from "../git/worktree-catalogs.js";
 import { analyzeQueryIntent, extractFilePathHint, isExplicitIdentifierLookup, stripFilePathHint } from "./intent-aware-ranking.js";
 import {
@@ -1453,6 +1460,30 @@ function isUnsupportedKeywordIndexVersion(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "InvalidArg";
 }
 
+type LoadedReaderState = LoadedIndexState & {
+  readIssues: readonly IndexReadIssue[];
+  compatibility: IndexCompatibility;
+};
+
+interface FallbackHashes {
+  recorded: Map<string, string>;
+  /** Whether the catalog's rows are recorded as committed together with these hashes. */
+  paired: boolean;
+}
+
+/** Reads one pinned snapshot of a catalog that may not match the checkout. The caller closes it. */
+export interface FallbackReader {
+  readonly catalog: FallbackCatalog;
+  readonly indexer: Indexer;
+  /** Project-relative (or knowledge-base) paths left out of answers so far. */
+  droppedFiles(): string[];
+  close(): void;
+}
+
+/** Tries at a snapshot in which the active branch's rows and hash sidecar belong together. */
+const FALLBACK_SNAPSHOT_ATTEMPTS = 4;
+const FALLBACK_SNAPSHOT_RETRY_MS = 100;
+
 export class Indexer {
   private readonly host: HostMode;
   private config: ParsedCodebaseIndexConfig;
@@ -1507,6 +1538,8 @@ export class Indexer {
   private localModuleResolutionConfigHash: string | null = null;
   private scipTypeScriptState: PreparedScipEnrichment | null = null;
   private structuralKeywordRebuildRequired = false;
+  /** Set only on the reader openFallbackReader returns. */
+  private fallback: { view: FallbackView; state: LoadedReaderState } | null = null;
 
   constructor(
     projectRoot: string,
@@ -1931,17 +1964,31 @@ export class Indexer {
     }
   }
 
+  private serializeFileHashes(fileHashes: ReadonlyMap<string, string>): string {
+    return JSON.stringify(Object.fromEntries(fileHashes));
+  }
+
+  /**
+   * The database commits before the hash sidecar is written, so a reader could
+   * pair new rows with old hashes. Each final commit records the sidecar it
+   * expects. A run marks the pairing incomplete first, so its checkpoints
+   * publish that along with their partial rows.
+   */
+  private recordFileHashPairing(database: Database, fileHashes: ReadonlyMap<string, string> | null): void {
+    if (this.config.scope !== "project") return;
+    database.setMetadata(
+      this.getBranchMetadataKeyForCatalogKey(FILE_HASH_PAIRING_PREFIX, this.getBranchCatalogKey()),
+      fileHashes ? hashContent(this.serializeFileHashes(fileHashes)) : FILE_HASH_PAIRING_INCOMPLETE,
+    );
+  }
+
   private saveFileHashCache(dependencyGraph?: {
     entries: ReadonlyMap<string, readonly string[]>;
     moduleFormats: ReadonlyMap<string, string>;
     edgeFingerprints: ReadonlyMap<string, string>;
     resolutionConfig: ResolutionConfigState;
   }): void {
-    const obj: Record<string, string> = {};
-    for (const [k, v] of this.fileHashCache) {
-      obj[k] = v;
-    }
-    const serialized = JSON.stringify(obj);
+    const serialized = this.serializeFileHashes(this.fileHashCache);
     this.atomicPublishSync(this.fileHashCachePath, (tempPath) => writeFileSync(tempPath, serialized));
     if (!dependencyGraph) {
       this.fileDependencyEntries = null;
@@ -2522,6 +2569,7 @@ export class Indexer {
     branchCatalogKey: string,
     indexedCommit: string,
     signal?: AbortSignal,
+    isUsable: (key: string) => boolean = (key) => this.isUsableSeedDonor(database, key),
   ): Promise<string | null> {
     throwIfOperationAborted(signal);
     const headCommit = indexedCommit.toLowerCase();
@@ -2545,7 +2593,7 @@ export class Indexer {
       for (const key of branchesByCommit.get(commit) ?? []) {
         if (donorChecks >= MAX_SEED_DONOR_CHECKS) return null;
         donorChecks += 1;
-        if (this.isUsableSeedDonor(database, key)) return key;
+        if (isUsable(key)) return key;
       }
       return null;
     };
@@ -2712,11 +2760,7 @@ export class Indexer {
       if (typeof sourceHash !== "string") return false;
       for (const symbol of database.getSymbolsByFile(filePath)) {
         if (!symbolIds.has(symbol.id)) continue;
-        const plainId = `sym_${hashContent(
-          symbol.filePath + ":" + symbol.name + ":" + symbol.kind + ":"
-          + symbol.startLine + ":" + symbol.startCol + ":" + sourceHash,
-        ).slice(0, 16)}`;
-        if (plainId !== symbol.id) return false;
+        if (computeSymbolId(symbol, sourceHash) !== symbol.id) return false;
         checked += 1;
       }
     }
@@ -4646,6 +4690,166 @@ export class Indexer {
     ].join("|");
   }
 
+  /**
+   * Identity of the active branch's own published sidecars. Unlike
+   * getPublicationSignature it does not change when other branches of a shared
+   * store publish.
+   */
+  getBranchPublicationSignature(): string {
+    return [
+      this.getReaderFileFingerprint(this.fileHashCachePath),
+      this.getReaderFileFingerprint(this.fileDependencyGraphPath),
+    ].join("|");
+  }
+
+  /**
+   * Whether another catalog, or this branch's stale one, could ever answer for
+   * this checkout. Structural, global-scope, SCIP, namespaced and branchless
+   * catalogs lack the per-branch file hashes and plain symbol IDs that prove
+   * which content their rows came from.
+   */
+  supportsRetrievalFallback(): boolean {
+    return this.config.scope === "project"
+      && this.config.indexing.mode === "hybrid"
+      && !this.config.indexing.scipTypeScript.enabled
+      && this.getPreparedBranchNamespace() === null
+      && this.readOnlyDatabasePathOverride === undefined
+      && this.getBranchCatalogKey() !== "default";
+  }
+
+  /**
+   * Opens the best catalog already in the store without the writer lock: this
+   * branch's last complete one, or the donor a new branch would be seeded from.
+   * Returns null when none can serve, and for states that need a repair, a
+   * migration or a different configuration rather than a refresh.
+   */
+  async openFallbackReader(options: { signal?: AbortSignal } = {}): Promise<FallbackReader | null> {
+    if (this.fallback || !this.supportsRetrievalFallback()) return null;
+    try {
+      return await this.openFallbackReaderUnchecked(options);
+    } catch (error: unknown) {
+      throwIfOperationAborted(options.signal);
+      // The ordinary wait takes over and reports what is wrong with the store.
+      this.logger.warn("No fallback catalog could be opened", { error: getErrorMessage(error) });
+      return null;
+    }
+  }
+
+  private async openFallbackReaderUnchecked(options: { signal?: AbortSignal }): Promise<FallbackReader | null> {
+    const state = await this.ensureInitialized();
+    throwIfOperationAborted(options.signal);
+    if (
+      state.readIssues.some((issue) => issue.blocking)
+      || !state.compatibility.compatible
+      || this.getFailedBatchesCount() > 0
+    ) return null;
+
+    const ownKey = this.getBranchCatalogKey();
+    const databasePath = path.join(this.indexPath, "codebase.db");
+    for (let attempt = 1; ; attempt += 1) {
+      const snapshot = Database.openReadOnly(databasePath);
+      let opened = false;
+      try {
+        snapshot.beginReadSnapshot();
+        const hasOwnRows = snapshot.getBranchChunkIds(ownKey).length > 0;
+        if (hasOwnRows && !this.areBranchMigrationVersionsCurrent(snapshot, ownKey)) return null;
+        const ownCommit = hasOwnRows ? snapshot.getMetadata(this.getBranchCommitMetadataKeyForCatalogKey(ownKey)) : null;
+        const own = ownCommit ? this.readFallbackHashes(snapshot, ownKey) : null;
+        if (own === "unpaired" && attempt < FALLBACK_SNAPSHOT_ATTEMPTS) {
+          // Another process is between its commit and its sidecar.
+          await new Promise<void>((resolve) => setTimeout(resolve, FALLBACK_SNAPSHOT_RETRY_MS));
+          throwIfOperationAborted(options.signal);
+          continue;
+        }
+        let catalog: FallbackCatalog;
+        let hashes = own === "unpaired" ? null : own;
+        if (ownCommit && hashes) {
+          catalog = { source: "own", branch: ownKey, commit: ownCommit };
+        } else {
+          const head = await resolveLocalGitCommit(this.materializedProjectRoot, "HEAD", options.signal);
+          if (!head) return null;
+          // Kept from the check that accepted the donor: its sidecar can be pruned or replaced meanwhile.
+          const donorHashes = new Map<string, FallbackHashes>();
+          const donor = await this.findSeedAncestor(snapshot, ownKey, head, options.signal, (key) => {
+            const candidate = this.readFallbackHashes(snapshot, key);
+            if (!candidate || candidate === "unpaired") return false;
+            donorHashes.set(key, candidate);
+            return true;
+          });
+          const commit = donor === null ? null : snapshot.getMetadata(this.getBranchCommitMetadataKeyForCatalogKey(donor));
+          if (donor === null || !commit) return null;
+          hashes = donorHashes.get(donor) ?? null;
+          catalog = { source: "donor", branch: donor, commit };
+        }
+        if (!hashes) return null;
+        const reader = this.createFallbackReader(state, catalog, snapshot, hashes);
+        opened = true;
+        return reader;
+      } finally {
+        if (!opened) snapshot.close();
+      }
+    }
+  }
+
+  /** The hashes a complete catalog was indexed from, or `unpaired` when its rows were committed for other ones. */
+  private readFallbackHashes(
+    snapshot: Database,
+    branchKey: string,
+  ): FallbackHashes | "unpaired" | null {
+    let serialized: string;
+    try {
+      serialized = readFileSync(this.getProjectArtifactPathForCatalogKey("file-hashes.json", branchKey), "utf-8");
+    } catch (error: unknown) {
+      this.logger.debug("Fallback catalog has no readable file hashes", { branch: branchKey, error: getErrorMessage(error) });
+      return null;
+    }
+    const pairing = snapshot.getMetadata(this.getBranchMetadataKeyForCatalogKey(FILE_HASH_PAIRING_PREFIX, branchKey));
+    if (pairing === FILE_HASH_PAIRING_INCOMPLETE) return null;
+    if (pairing !== null && pairing !== hashContent(serialized)) return "unpaired";
+    if (!this.isUsableSeedDonor(snapshot, branchKey)) return null;
+    const recorded = new Map(Object.entries(JSON.parse(serialized) as Record<string, unknown>)
+      .filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+    return { recorded, paired: pairing !== null };
+  }
+
+  private createFallbackReader(
+    state: LoadedReaderState,
+    catalog: FallbackCatalog,
+    snapshot: Database,
+    hashes: FallbackHashes,
+  ): FallbackReader {
+    const scopedRoots = this.getScopedRoots();
+    const view = new FallbackView({
+      catalog,
+      snapshot,
+      recordedHashes: hashes.recorded,
+      paired: hashes.paired,
+      resolvePath: (storedPath) => this.resolveStoredFilePath(storedPath),
+      isInScope: (storedPath) => !this.isStoredPathExcluded(storedPath)
+        && this.isFileInCurrentScope(storedPath, scopedRoots),
+    });
+    // A second constructor call would re-initialize the process-wide logger. The
+    // reader shares the loaded vectors, keywords and provider. The snapshot's IDs
+    // select what it may read from them.
+    const reader = Object.assign(Object.create(Indexer.prototype) as Indexer, this);
+    reader.currentBranch = catalog.branch;
+    reader.database = view.database;
+    reader.retiredDatabases = [];
+    reader.activeIndexLease = null;
+    reader.fallback = { view, state: { ...state, database: view.database } };
+    return {
+      catalog,
+      indexer: reader,
+      droppedFiles: () => view.droppedFiles,
+      close: () => view.close(),
+    };
+  }
+
+  /** False only for a fallback reader, for a file whose content here is not what its catalog indexed. */
+  servesFile(filePath: string): boolean {
+    return this.fallback?.view.servesFile(this.toStoredFilePath(filePath)) ?? true;
+  }
+
   private refreshReaderArtifacts(): void {
     if (this.initializationMode !== "reader") {
       return;
@@ -5620,10 +5824,8 @@ export class Indexer {
     return this.indexCompatibility;
   }
 
-  private async ensureInitialized(): Promise<LoadedIndexState & {
-    readIssues: readonly IndexReadIssue[];
-    compatibility: IndexCompatibility;
-  }> {
+  private async ensureInitialized(): Promise<LoadedReaderState> {
+    if (this.fallback) return this.fallback.state;
     this.refreshBranchInfo();
     let initializedReader = false;
     while (true) {
@@ -6783,6 +6985,7 @@ export class Indexer {
     try {
       database.beginWriteTransaction();
       writeTransactionActive = true;
+      this.recordFileHashPairing(database, null);
 
       const blameChunkDataBatch: ChunkData[] = [];
       if (gitBlameEnabled) {
@@ -7472,6 +7675,7 @@ export class Indexer {
         this.indexCompatibility = { compatible: true };
         if (structuralGeneration) database.setMetadata("index.structuralGeneration", structuralGeneration);
         throwIfOperationAborted(signal);
+        this.recordFileHashPairing(database, currentFileHashes);
         database.commitWriteTransaction();
         writeTransactionActive = false;
         if (structuralGeneration) this.publishStructuralKeywordGeneration(invertedIndex, structuralGeneration);
@@ -7521,6 +7725,7 @@ export class Indexer {
         this.indexCompatibility = { compatible: true };
         if (structuralGeneration) database.setMetadata("index.structuralGeneration", structuralGeneration);
         throwIfOperationAborted(signal);
+        this.recordFileHashPairing(database, currentFileHashes);
         database.commitWriteTransaction();
         writeTransactionActive = false;
         if (structuralGeneration) this.publishStructuralKeywordGeneration(invertedIndex, structuralGeneration);
@@ -7572,6 +7777,7 @@ export class Indexer {
       if (!isStructural) this.saveInvertedIndex(invertedIndex);
       if (structuralGeneration) database.setMetadata("index.structuralGeneration", structuralGeneration);
       throwIfOperationAborted(signal);
+      this.recordFileHashPairing(database, currentFileHashes);
       database.commitWriteTransaction();
       writeTransactionActive = false;
       if (structuralGeneration) this.publishStructuralKeywordGeneration(invertedIndex, structuralGeneration);
@@ -7847,7 +8053,10 @@ export class Indexer {
     let requestedLimit = Math.min(normalizedLimit, totalCount);
     while (true) {
       const results = search(requestedLimit);
-      const allowedResults = results.filter((candidate) => allowedChunkIds.has(getChunkId(candidate)));
+      const allowedResults = results.filter((candidate) => {
+        const chunkId = getChunkId(candidate);
+        return allowedChunkIds.has(chunkId) && (this.fallback?.view.servesChunk(chunkId) ?? true);
+      });
       if (
         allowedResults.length >= targetCount
         || results.length < requestedLimit
@@ -7958,7 +8167,7 @@ export class Indexer {
       : hybridWeight;
     const rrfK = this.config.search.rrfK;
     const rerankTopN = this.config.search.rerankTopN;
-    const filterByBranch = options?.filterByBranch ?? true;
+    const filterByBranch = this.fallback !== null || (options?.filterByBranch ?? true);
     const sourceIntent =
       options?.definitionIntent === true ||
       options?.prioritizeSourcePaths === true ||
@@ -8042,6 +8251,7 @@ export class Indexer {
 
     const isAllowedCandidate = (candidate: RankedCandidate): boolean =>
       matchesHardSearchFilters(candidate, options, this.projectRoot)
+      && (this.fallback?.view.servesFile(candidate.metadata.filePath) ?? true)
       && (options?.definitionIntent !== true || candidate.metadata.documentLocation?.kind !== "pdf");
     const scopedSemanticCandidates = semanticCandidates.filter(isAllowedCandidate);
     const scopedKeywordCandidates = keywordCandidates.filter(isAllowedCandidate);
@@ -9399,7 +9609,7 @@ export class Indexer {
       return [];
     }
 
-    const filterByBranch = options?.filterByBranch ?? true;
+    const filterByBranch = this.fallback !== null || (options?.filterByBranch ?? true);
     const excludedStoredFile = options?.excludeFile
       ? this.toStoredFilePath(options.excludeFile)
       : undefined;
@@ -9592,7 +9802,10 @@ export class Indexer {
         throwIfOperationAborted(options.signal);
         if (!seen.has(edge.id)) {
           seen.add(edge.id);
-          results.push(this.resolveCallEdgeFilePath(edge));
+          const target = this.fallback && edge.toSymbolId && !this.fallback.view.servesSymbolId(edge.toSymbolId)
+            ? { ...edge, toSymbolId: undefined, isResolved: false }
+            : edge;
+          results.push(this.resolveCallEdgeFilePath(target));
         }
       }
       await options.heartbeat?.();
@@ -9664,6 +9877,7 @@ export class Indexer {
           }
 
           if (!nextSymbolId || visited.has(nextSymbolId)) continue;
+          if (this.fallback && !this.fallback.view.servesFile(symbolsById.get(nextSymbolId)!.filePath)) continue;
           visited.add(nextSymbolId);
           parentBySymbolId.set(nextSymbolId, {
             parentId: current.symbolId,
@@ -9799,7 +10013,9 @@ export class Indexer {
     const filePaths = new Set<string>();
     for (const branchKey of this.getBranchCatalogKeys()) {
       for (const filePath of database.getBranchFilePaths(branchKey)) {
-        filePaths.add(this.resolveStoredFilePath(filePath));
+        const resolvedPath = this.resolveStoredFilePath(filePath);
+        // Callers read these files themselves, so only ones gone from this checkout mislead.
+        if (!this.fallback || existsSync(resolvedPath)) filePaths.add(resolvedPath);
       }
     }
     return [...filePaths].sort();
@@ -9826,6 +10042,13 @@ export class Indexer {
       .map((entry) => this.resolveFilePathRecord(entry));
   }
 
+  /** Whole-graph results list files from everywhere, so a fallback checks every listed file. */
+  private async keepServedEntries<T extends { filePath: string }>(entries: T[], options: IndexOperationOptions): Promise<T[]> {
+    return this.fallback
+      ? this.fallback.view.keepServed(entries, (entry) => [entry.filePath], options)
+      : entries;
+  }
+
   async detectCommunities(
     branch?: string,
     symbolIds?: string[],
@@ -9836,7 +10059,7 @@ export class Indexer {
     throwIfOperationAborted(options.signal);
     this.requireReadableComponents(readIssues, "database");
     const resolvedBranch = this.resolveBranchCatalogKey(branch);
-    const communities = database.detectCommunities(resolvedBranch, symbolIds);
+    const communities = await this.keepServedEntries(database.detectCommunities(resolvedBranch, symbolIds), options);
     throwIfOperationAborted(options.signal);
     await options.heartbeat?.();
     throwIfOperationAborted(options.signal);
@@ -9860,7 +10083,18 @@ export class Indexer {
     throwIfOperationAborted(options.signal);
     this.requireReadableComponents(readIssues, "database");
     const resolvedBranch = this.resolveBranchCatalogKey(branch);
-    const couplings = database.detectCommunityCouplings(resolvedBranch);
+    let couplings = database.detectCommunityCouplings(resolvedBranch);
+    if (this.fallback) {
+      const view = this.fallback.view;
+      couplings = (await Promise.all(couplings.map(async (coupling) => ({
+        ...coupling,
+        relationships: await view.keepServed(
+          coupling.relationships ?? coupling.representativeRelationships ?? [],
+          (relationship) => [relationship.fromFilePath, relationship.toFilePath],
+          options,
+        ),
+      })))).filter((coupling) => coupling.relationships.length > 0);
+    }
     throwIfOperationAborted(options.signal);
     await options.heartbeat?.();
     throwIfOperationAborted(options.signal);
@@ -9891,7 +10125,7 @@ export class Indexer {
     throwIfOperationAborted(options.signal);
     this.requireReadableComponents(readIssues, "database");
     const resolvedBranch = this.resolveBranchCatalogKey(branch);
-    const centrality = database.computeCentrality(resolvedBranch);
+    const centrality = await this.keepServedEntries(database.computeCentrality(resolvedBranch), options);
     throwIfOperationAborted(options.signal);
     await options.heartbeat?.();
     throwIfOperationAborted(options.signal);
@@ -10333,7 +10567,10 @@ export class Indexer {
       const symbolIds = database.getBranchSymbolIds(branchKey);
       const symbolIdSet = new Set(symbolIds);
 
-      const filePaths = database.getBranchFilePaths(branchKey);
+      const branchFilePaths = database.getBranchFilePaths(branchKey);
+      const filePaths = this.fallback
+        ? await this.fallback.view.keepServed(branchFilePaths, (filePath) => [filePath], options)
+        : branchFilePaths;
 
       const directory = options?.directory?.replace(/\/$/, "");
       const absoluteDirectoryFilter = directory

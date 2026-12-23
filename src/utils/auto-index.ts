@@ -1,7 +1,7 @@
 import type { ParsedCodebaseIndexConfig } from "../config/schema.js";
 import type { HostMode } from "../config/host.js";
 import type { IndexIntegrityIssue } from "../indexer/errors.js";
-import type { Indexer, IndexProgress, IndexStats } from "../indexer/index.js";
+import type { FallbackReader, Indexer, IndexProgress, IndexStats } from "../indexer/index.js";
 import type { OperationControl, ProviderRequestError } from "./operation-control.js";
 import type { BackgroundIndexingPolicy } from "./power-source.js";
 import { existsSync, realpathSync } from "fs";
@@ -74,6 +74,14 @@ export interface AutoIndexRetrievalResult {
   text?: string;
   /** Set when retrieval is unavailable because the store's vector publication is broken on disk. */
   integrity?: IndexIntegrityIssue;
+  /** Set when the index is not current and another catalog can answer. The caller closes its reader. */
+  fallback?: RetrievalFallback;
+}
+
+export interface RetrievalFallback {
+  reader: FallbackReader;
+  refresh: "running" | "failed";
+  lastError?: string;
 }
 
 export interface AutoIndexStopResult {
@@ -84,7 +92,13 @@ export interface AutoIndexStopResult {
 type CoordinatedIndexer = Pick<
   Indexer,
   "forceIndex" | "getStatus" | "index"
-> & Partial<Pick<Indexer, "getIndexFreshness" | "getPublicationSignature">>;
+> & Partial<Pick<Indexer,
+  | "getBranchPublicationSignature"
+  | "getIndexFreshness"
+  | "getPublicationSignature"
+  | "openFallbackReader"
+  | "supportsRetrievalFallback"
+>>;
 
 interface AutoIndexRegistration {
   backgroundIndexingPolicy: BackgroundIndexingPolicy | null;
@@ -125,6 +139,8 @@ const FRESHNESS_RECHECK_MAX_MS = 30_000;
 /** Least gap after a full freshness check before a changed signature prompts the next one. */
 const FRESHNESS_RECHECK_MIN_GAP_MS = 500;
 const SHUTDOWN_WAIT_MS = 2_000;
+/** Longest time spent choosing and opening a fallback catalog before the ordinary wait takes over. */
+const FALLBACK_OPEN_MS = 20_000;
 const coordinators = new Map<string, AutoIndexCoordinator>();
 const coordinatorKeysByProject = new Map<string, string>();
 const coordinatorReplacementBarriers = new Map<string, Promise<void>>();
@@ -227,7 +243,11 @@ function cancellableDelay(delayMs: number, signal: AbortSignal): Promise<void> {
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | undefined> {
-  if (timeoutMs <= 0) return Promise.resolve(undefined);
+  if (timeoutMs <= 0) {
+    // The caller goes on without it, so a later failure has no other handler.
+    void promise.catch(() => undefined);
+    return Promise.resolve(undefined);
+  }
   return new Promise<T | undefined>((resolve) => {
     const timer = setTimeout(() => resolve(undefined), timeoutMs);
     timer.unref?.();
@@ -322,6 +342,9 @@ class AutoIndexCoordinator {
   private readonly manualHeartbeatListeners = new Map<symbol, () => void | Promise<void>>();
   private readonly manualProviderErrorListeners = new Map<symbol, NonNullable<Parameters<Indexer["index"]>[1]>["onProviderError"]>();
   private readonly retrievalActivitySubscribers = new Map<symbol, RetrievalActivitySubscriber>();
+  private readinessScan: Promise<SearchReadiness> | null = null;
+  private nextReadinessScan: Promise<SearchReadiness> | null = null;
+  private readonly readinessScanControllers = new Set<AbortController>();
   private stopped = false;
 
   constructor(registration: AutoIndexRegistration) {
@@ -372,7 +395,7 @@ class AutoIndexCoordinator {
 
   isBusy(): boolean {
     return Boolean(this.activation || this.inFlight || this.pendingRequest || this.pendingFollowUp
-      || this.batteryCheck || this.batteryIndexJob || this.batteryDeferredRequest);
+      || this.batteryCheck || this.batteryIndexJob || this.batteryDeferredRequest || this.readinessScan);
   }
 
   snapshot(): AutoIndexStatusSnapshot {
@@ -560,8 +583,53 @@ class AutoIndexCoordinator {
     return this.registration.config.indexing.autoIndexWaitMs;
   }
 
+  getFallbackAfterMs(): number {
+    return this.registration.config.indexing.fallbackAfterMs;
+  }
+
+  /**
+   * A full freshness check that outlives the call that asked for it. Calls share
+   * one scan at a time, so slow ones do not pile up. A scan already running may
+   * have passed a file edited since, so a caller joining it believes "not
+   * current" but has "current" confirmed by the next scan.
+   */
+  scanReadiness(): Promise<SearchReadiness> {
+    if (!this.readinessScan) return this.startReadinessScan();
+    if (!this.nextReadinessScan) {
+      const follow = async (running: Promise<SearchReadiness>): Promise<SearchReadiness> => {
+        let readiness: SearchReadiness | undefined;
+        try {
+          readiness = await running;
+        } catch {
+          // The next scan reports its own failure.
+        }
+        this.nextReadinessScan = null;
+        if (readiness && !readiness.searchable) return readiness;
+        return this.readinessScan ?? this.startReadinessScan();
+      };
+      this.nextReadinessScan = follow(this.readinessScan);
+    }
+    return this.nextReadinessScan;
+  }
+
+  private startReadinessScan(): Promise<SearchReadiness> {
+    const controller = new AbortController();
+    this.readinessScanControllers.add(controller);
+    const scan = getSearchReadiness(this, {
+      signal: controller.signal,
+      setPhase: async (phase) => this.notifyRetrievalPhase(phase),
+      heartbeat: async () => this.notifyRetrievalHeartbeat(),
+    }).finally(() => {
+      this.readinessScanControllers.delete(controller);
+      this.readinessScan = null;
+    });
+    this.readinessScan = scan;
+    return scan;
+  }
+
   async stop(waitForCompletion = false): Promise<AutoIndexStopResult> {
     this.stopped = true;
+    for (const controller of this.readinessScanControllers) controller.abort();
     this.batteryDeferredRequest = null;
     this.cancelBatteryRetry();
     this.pendingRequest = null;
@@ -1127,11 +1195,143 @@ export function getAutoIndexStatus(
   };
 }
 
+type RetrievalWaitControl = Pick<OperationControl, "heartbeat" | "reportProgress" | "setPhase" | "signal">;
+
+export interface RetrievalWaitOptions {
+  /** The caller can read from a fallback catalog and tell the user so. */
+  allowFallback?: boolean;
+}
+
+interface ShortWaitResult {
+  /** Settles the call. Absent when it has to go on with the ordinary wait. */
+  result?: AutoIndexRetrievalResult;
+  readiness?: SearchReadiness;
+  scan: Promise<SearchReadiness>;
+  /** When the refresh was requested, if the check finished in time to request it. */
+  refreshStartedAt?: number;
+}
+
+/**
+ * Gives a current index `fallbackAfterMs` to appear, then answers from the best
+ * catalog already in the store. It runs at most one full scan plus one that
+ * confirms a finished refresh, neither past the deadline. The first goes on in
+ * the background when it is slow and still requests the refresh.
+ */
+async function answerAfterShortWait(
+  projectRoot: string,
+  host: HostMode,
+  coordinator: AutoIndexCoordinator,
+  control?: RetrievalWaitControl,
+): Promise<ShortWaitResult> {
+  const deadline = Date.now() + coordinator.getFallbackAfterMs();
+  const signature = readBranchPublicationSignature(coordinator.getIndexer());
+  const settle = (readiness: SearchReadiness | undefined): AutoIndexRetrievalResult | undefined => {
+    if (readiness?.searchable) return { ready: true };
+    return readiness?.blocked ? unavailableSnapshotResult(readiness) : undefined;
+  };
+  const beforeDeadline = async (scan: Promise<SearchReadiness>): Promise<SearchReadiness | undefined> => {
+    const readiness = await withTimeout(raceWithOperationSignal(scan, control?.signal), deadline - Date.now());
+    throwIfOperationAborted(control?.signal);
+    return readiness;
+  };
+
+  const scan = coordinator.scanReadiness();
+  const readiness = await beforeDeadline(scan);
+  let result = settle(readiness);
+  if (result) return { result, scan };
+
+  let refreshStartedAt: number | undefined;
+  if (readiness) {
+    refreshStartedAt = Date.now();
+    const job = startRetrievalRefresh(projectRoot, host, coordinator);
+    const refreshed = await waitForBranchRefresh(
+      coordinator,
+      job,
+      signature,
+      Math.min(deadline, refreshStartedAt + coordinator.getWaitMs()),
+      isBackgroundWorkerManaged(projectRoot, host),
+      control,
+    );
+    if (refreshed) result = settle(await beforeDeadline(coordinator.scanReadiness()));
+    if (result) return { result, scan };
+  } else {
+    const refreshUnlessCurrent = (late?: SearchReadiness): void => {
+      if (!late?.searchable && !late?.blocked) startRetrievalRefresh(projectRoot, host, coordinator);
+    };
+    void scan.then(refreshUnlessCurrent, () => refreshUnlessCurrent());
+  }
+
+  const reader = await openFallbackReader(coordinator.getIndexer(), control);
+  if (!reader) return { readiness, scan, refreshStartedAt };
+  const status = coordinator.snapshot();
+  return {
+    scan,
+    result: {
+      ready: true,
+      fallback: status.state === "failed"
+        ? { reader, refresh: "failed", lastError: status.lastError }
+        : { reader, refresh: "running" },
+    },
+  };
+}
+
+/** Whether the refresh of this branch finished before the deadline, in this process or in the one leading the worker. */
+async function waitForBranchRefresh(
+  coordinator: AutoIndexCoordinator,
+  startedJob: Promise<CoordinatedIndexResult> | null,
+  signature: string | undefined,
+  deadline: number,
+  managed: boolean,
+  control?: RetrievalWaitControl,
+): Promise<boolean> {
+  let job = startedJob;
+  let previous = signature;
+  while (Date.now() < deadline) {
+    job ??= coordinator.currentJob();
+    // Nothing is running and nothing will: a failed refresh waits for index_codebase.
+    if (!job && !managed) return false;
+    const pollMs = Math.min(PUBLICATION_POLL_MS, deadline - Date.now());
+    if (job) {
+      const outcome = await withTimeout(raceWithOperationSignal(job, control?.signal), pollMs);
+      if (outcome) return outcome.outcome === "ready";
+    } else {
+      await raceWithOperationSignal(new Promise<void>((resolve) => setTimeout(resolve, pollMs)), control?.signal);
+      const current = readBranchPublicationSignature(coordinator.getIndexer());
+      // Two equal readings: the writer has finished with both sidecars.
+      if (current !== signature && current === previous) return true;
+      previous = current;
+    }
+    throwIfOperationAborted(control?.signal);
+    await control?.heartbeat?.();
+  }
+  return false;
+}
+
+async function openFallbackReader(
+  indexer: CoordinatedIndexer,
+  control?: RetrievalWaitControl,
+): Promise<FallbackReader | null> {
+  if (!indexer.openFallbackReader) return null;
+  const controller = new AbortController();
+  const opening = indexer.openFallbackReader({ signal: controller.signal });
+  const reader = await withTimeout(raceWithOperationSignal(opening, control?.signal), FALLBACK_OPEN_MS);
+  if (reader) return reader;
+  controller.abort();
+  void opening.then((late) => late?.close(), () => undefined);
+  throwIfOperationAborted(control?.signal);
+  return null;
+}
+
+function readBranchPublicationSignature(indexer: CoordinatedIndexer): string | undefined {
+  return indexer.getBranchPublicationSignature?.();
+}
+
 async function waitForAutoIndexForRetrievalFromCoordinator(
   projectRoot: string,
   host: HostMode,
   coordinator: AutoIndexCoordinator | null,
-  control?: Pick<OperationControl, "heartbeat" | "reportProgress" | "setPhase" | "signal">,
+  control?: RetrievalWaitControl,
+  options: RetrievalWaitOptions = {},
 ): Promise<AutoIndexRetrievalResult> {
   if (!coordinator) return { ready: true };
   const initial = coordinator.snapshot();
@@ -1149,27 +1349,39 @@ async function waitForAutoIndexForRetrievalFromCoordinator(
     };
   }
 
-  let initialReadiness: SearchReadiness | undefined;
-  try {
-    const readiness = await getSearchReadiness(coordinator, control);
-    if (readiness.searchable) {
-      return { ready: true };
+  const shortWait = options.allowFallback && coordinator.getIndexer().supportsRetrievalFallback?.()
+    ? await answerAfterShortWait(projectRoot, host, coordinator, control)
+    : undefined;
+  if (shortWait?.result) return shortWait.result;
+
+  let initialReadiness = shortWait?.readiness;
+  if (!initialReadiness) {
+    try {
+      const readiness = shortWait
+        ? await raceWithOperationSignal(shortWait.scan, control?.signal)
+        : await getSearchReadiness(coordinator, control);
+      if (readiness.searchable) {
+        return { ready: true };
+      }
+      if (readiness.blocked) return unavailableSnapshotResult(readiness);
+      initialReadiness = readiness;
+    } catch {
+      throwIfOperationAborted(control?.signal);
+      // The coordinator reports a sanitized actionable failure below.
     }
-    if (readiness.blocked) return unavailableSnapshotResult(readiness);
-    initialReadiness = readiness;
-  } catch {
-    throwIfOperationAborted(control?.signal);
-    // The coordinator reports a sanitized actionable failure below.
   }
+  const waitMs = Math.max(0, coordinator.getWaitMs() - (
+    shortWait?.refreshStartedAt === undefined ? 0 : Date.now() - shortWait.refreshStartedAt
+  ));
 
   let publishedReadiness: SearchReadiness | undefined;
   const job = startRetrievalRefresh(projectRoot, host, coordinator);
   if (job) {
-    await withTimeout(job, coordinator.getWaitMs());
+    await withTimeout(job, waitMs);
   } else if (isBackgroundWorkerManaged(projectRoot, host)) {
     publishedReadiness = await waitForPublishedSnapshot(
       coordinator,
-      coordinator.getWaitMs(),
+      waitMs,
       control,
       initialReadiness,
     );
@@ -1207,14 +1419,17 @@ async function waitForAutoIndexForRetrievalFromCoordinator(
 export function waitForAutoIndexForRetrieval(
   projectRoot: string,
   host: HostMode,
-  control?: Pick<OperationControl, "heartbeat" | "reportProgress" | "setPhase" | "signal">,
+  control?: RetrievalWaitControl,
+  options: RetrievalWaitOptions = {},
 ): Promise<AutoIndexRetrievalResult> {
   const coordinator = getCoordinator(projectRoot, host);
   const detach = coordinator?.subscribeRetrievalActivity(control) ?? (() => undefined);
-  return raceWithOperationSignal(
-    waitForAutoIndexForRetrievalFromCoordinator(projectRoot, host, coordinator, control),
-    control?.signal,
-  ).finally(detach);
+  const waiting = waitForAutoIndexForRetrievalFromCoordinator(projectRoot, host, coordinator, control, options);
+  return raceWithOperationSignal(waiting, control?.signal).catch((error: unknown) => {
+    // A reader opened for a call that was cancelled meanwhile has no one left to close it.
+    void waiting.then((late) => late.fallback?.reader.close(), () => undefined);
+    throw error;
+  }).finally(detach);
 }
 
 export async function stopAutoIndex(

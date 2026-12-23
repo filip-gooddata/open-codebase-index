@@ -18,6 +18,7 @@ export function getDefaultIndexingConfig(): IndexingConfig {
     autoIndex: false,
     autoIndexOnStartup: true,
     autoIndexWaitMs: 10_000,
+    fallbackAfterMs: 15_000,
     autoIndexMaxRetries: 5,
     autoIndexRetryDelayMs: 100,
     watchFiles: true,

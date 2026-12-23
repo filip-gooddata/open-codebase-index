@@ -50,6 +50,7 @@ import {
 } from "../../tools/context.js";
 import { resolveCodebaseEditContext } from "../../tools/edit-context.js";
 import { registerCallGraphTools } from "./call-graph.js";
+import { withFallbackNotices } from "./retrieval-tools.js";
 import { configureBackgroundWorker, stopBackgroundWorker, waitForBackgroundWorkerStart } from "../../utils/background-worker.js";
 import { isHomeDirectory, startAutoIndexForBackgroundWorker, stopAutoIndexForBackgroundWorker } from "../../utils/auto-index.js";
 import { hasProjectMarker } from "../../utils/files.js";
@@ -147,6 +148,7 @@ export async function ensureCodebaseIndexSession(projectRoot: string): Promise<v
 }
 
 export function registerCodebaseIndexTools(pi: CodebaseIndexExtensionAPI, schema: ExtensionSchemaBuilder): void {
+  const tools = withFallbackNotices(pi);
   const ChunkType = schema.Union([
     schema.Literal("function"),
     schema.Literal("class"),
@@ -159,7 +161,7 @@ export function registerCodebaseIndexTools(pi: CodebaseIndexExtensionAPI, schema
   ]);
 
 
-  pi.registerTool({
+  tools.registerTool({
     name: TOOL_NAME.CODEBASE_CONTEXT,
     label: "Codebase Context",
     description: "Orient yourself in an unfamiliar subsystem: layout, key symbols, or cross-file dependency intent. Returns a deduplicated, file-diverse evidence pack within tokenBudget. Check index_status when readiness is unknown; start compact (tokenBudget: 600, limit: 5) and inspect the evidence before broad reads. For known definitions use implementation_lookup directly; for callers/callees use call_graph. Use fromFilePath/toFilePath only when duplicate path endpoints are reported.",
@@ -203,7 +205,7 @@ export function registerCodebaseIndexTools(pi: CodebaseIndexExtensionAPI, schema
     },
   });
 
-  pi.registerTool({
+  tools.registerTool({
     name: TOOL_NAME.CODEBASE_EDIT_CONTEXT,
     label: "Codebase Edit Context",
     description: "PRE-EDIT TOOL for a known or suspected symbol. Returns bounded target source and direct graph evidence, with a risk-marked fallback when unresolved.",
@@ -238,7 +240,7 @@ export function registerCodebaseIndexTools(pi: CodebaseIndexExtensionAPI, schema
     },
   });
 
-  pi.registerTool({
+  tools.registerTool({
     name: TOOL_NAME.CODEBASE_SEARCH,
     label: "Codebase Search",
     description: "Optional semantic retrieval with source content. Describe behavior, not syntax. Use directly when semantic source matches are needed; codebase_context is not a prerequisite.",
@@ -267,7 +269,7 @@ export function registerCodebaseIndexTools(pi: CodebaseIndexExtensionAPI, schema
     },
   });
 
-  pi.registerTool({
+  tools.registerTool({
     name: TOOL_NAME.CODEBASE_PEEK,
     label: "Codebase Peek",
     description: "Optional low-token semantic retrieval of metadata-only locations. Use directly for cheap conceptual lookup; codebase_context is not a prerequisite.",
@@ -293,7 +295,7 @@ export function registerCodebaseIndexTools(pi: CodebaseIndexExtensionAPI, schema
     },
   });
 
-  pi.registerTool({
+  tools.registerTool({
     name: TOOL_NAME.FIND_SIMILAR,
     label: "Find Similar Code",
     description: "Find code similar to a snippet for duplicate detection, pattern discovery, and refactor planning.",
@@ -313,7 +315,7 @@ export function registerCodebaseIndexTools(pi: CodebaseIndexExtensionAPI, schema
     },
   });
 
-  pi.registerTool({
+  tools.registerTool({
     name: TOOL_NAME.IMPLEMENTATION_LOOKUP,
     label: "Implementation Lookup",
     description: "Authoritative definition lookup for a known symbol. Use directly without a codebase_context prerequisite; exact identifiers resolve structurally, while descriptive queries use semantic implementation discovery.",
@@ -337,7 +339,7 @@ export function registerCodebaseIndexTools(pi: CodebaseIndexExtensionAPI, schema
     },
   });
 
-  pi.registerTool({
+  tools.registerTool({
     name: TOOL_NAME.INDEX_CODEBASE,
     label: "Index Codebase",
     description: "Build or refresh the semantic codebase index. Use index_status with checkFreshness=true when source freshness is needed.",
@@ -371,7 +373,7 @@ export function registerCodebaseIndexTools(pi: CodebaseIndexExtensionAPI, schema
     },
   });
 
-  pi.registerTool({
+  tools.registerTool({
     name: TOOL_NAME.INDEX_STATUS,
     label: "Index Status",
     description: "Inspect stored catalog readiness and compatibility. Source freshness is not checked unless checkFreshness=true; that read-only check does not refresh the index.",
@@ -384,7 +386,7 @@ export function registerCodebaseIndexTools(pi: CodebaseIndexExtensionAPI, schema
     },
   });
 
-  pi.registerTool({
+  tools.registerTool({
     name: TOOL_NAME.INDEX_HEALTH_CHECK,
     label: "Index Health Check",
     description: "Garbage collect orphaned embeddings/chunks and report index health status.",
@@ -396,7 +398,7 @@ export function registerCodebaseIndexTools(pi: CodebaseIndexExtensionAPI, schema
     },
   });
 
-  pi.registerTool({
+  tools.registerTool({
     name: TOOL_NAME.INDEX_METRICS,
     label: "Index Metrics",
     description: "Return operational metrics and opt-in memory-only privacy-safe effectiveness counters.",
@@ -409,7 +411,7 @@ export function registerCodebaseIndexTools(pi: CodebaseIndexExtensionAPI, schema
     },
   });
 
-  pi.registerTool({
+  tools.registerTool({
     name: TOOL_NAME.INDEX_LOGS,
     label: "Index Logs",
     description: "Return recent debug logs when debug logging is enabled.",
@@ -438,7 +440,7 @@ export function registerCodebaseIndexTools(pi: CodebaseIndexExtensionAPI, schema
     await stopBackgroundWorker(root, HOST);
   });
 
-  pi.registerTool({
+  tools.registerTool({
     name: TOOL_NAME.PR_IMPACT,
     label: "PR Impact",
     description: "Analyze PR, branch, or working-tree impact through current indexed files and call graph neighborhoods. Working-tree mode includes staged, unstaged, and untracked paths without refreshing the index.",
@@ -457,7 +459,7 @@ export function registerCodebaseIndexTools(pi: CodebaseIndexExtensionAPI, schema
     },
   });
 
-  pi.registerTool({
+  tools.registerTool({
     name: TOOL_NAME.ARCHITECTURE_CONTEXT,
     label: "Architecture Context",
     description: "Repository-scale architecture map with source-backed module, boundary, and hub evidence.",
@@ -474,7 +476,7 @@ export function registerCodebaseIndexTools(pi: CodebaseIndexExtensionAPI, schema
     },
   });
 
-  pi.registerTool({
+  tools.registerTool({
     name: TOOL_NAME.CODE_COMMUNITIES,
     label: "Code Communities",
     description: "Discover natural module boundaries and hub symbols using graph community detection. Clusters symbols by call-graph connectivity to reveal architecture.",
@@ -494,7 +496,7 @@ export function registerCodebaseIndexTools(pi: CodebaseIndexExtensionAPI, schema
     },
   });
 
-  pi.registerTool({
+  tools.registerTool({
     name: TOOL_NAME.PI_KNOWLEDGE_BASE_LIST,
     label: "List Knowledge Bases",
     description: "List configured knowledge-base paths included in the index.",
@@ -504,7 +506,7 @@ export function registerCodebaseIndexTools(pi: CodebaseIndexExtensionAPI, schema
     },
   });
 
-  pi.registerTool({
+  tools.registerTool({
     name: TOOL_NAME.PI_KNOWLEDGE_BASE_ADD,
     label: "Add Knowledge Base",
     description: "Add a knowledge-base path to the codebase index config.",
@@ -514,7 +516,7 @@ export function registerCodebaseIndexTools(pi: CodebaseIndexExtensionAPI, schema
     },
   });
 
-  pi.registerTool({
+  tools.registerTool({
     name: TOOL_NAME.PI_KNOWLEDGE_BASE_REMOVE,
     label: "Remove Knowledge Base",
     description: "Remove a knowledge-base path from the codebase index config.",
@@ -523,7 +525,7 @@ export function registerCodebaseIndexTools(pi: CodebaseIndexExtensionAPI, schema
       return text(removeKnowledgeBase(projectRoot(ctx), HOST, params.path));
     },
   });
-  pi.registerTool({
+  tools.registerTool({
     name: TOOL_NAME.REPOSITORY_HISTORY_SYNC,
     label: "Sync Repository History",
     description: "Manually sync explicitly enabled GitHub.com or GitHub Enterprise issue/PR history. Read-only, local private lexical storage; no embeddings. Full reconciliation can use many API requests and resumes interrupted private fetch staging.",
@@ -533,7 +535,7 @@ export function registerCodebaseIndexTools(pi: CodebaseIndexExtensionAPI, schema
       return text(JSON.stringify(result, null, 2), result);
     },
   });
-  pi.registerTool({
+  tools.registerTool({
     name: TOOL_NAME.REPOSITORY_HISTORY_SEARCH,
     label: "Search Repository History",
     description: "Search LOCAL cached untrusted historical GitHub issue/PR evidence with exact source citations/state/timestamps/commit provenance. Current code is authoritative. No network, embedding or rerank requests; separate from code retrieval.",
@@ -548,7 +550,7 @@ export function registerCodebaseIndexTools(pi: CodebaseIndexExtensionAPI, schema
       return text(JSON.stringify(result, null, 2), result);
     },
   });
-  pi.registerTool({
+  tools.registerTool({
     name: TOOL_NAME.REPOSITORY_HISTORY_STATUS,
     label: "Repository History Status",
     description: "Show local history enablement, cached freshness, counts and errors without activating a code index/provider. Offline cached permissions are not real-time.",
@@ -558,7 +560,7 @@ export function registerCodebaseIndexTools(pi: CodebaseIndexExtensionAPI, schema
       return text(JSON.stringify(result, null, 2), result);
     },
   });
-  pi.registerTool({
+  tools.registerTool({
     name: TOOL_NAME.REPOSITORY_HISTORY_CLEAR,
     label: "Clear Repository History",
     description: "Clear ONLY local history plus unfinished private fetch staging, even if the source is disabled. No changes to code indexes, credentials or GitHub.",

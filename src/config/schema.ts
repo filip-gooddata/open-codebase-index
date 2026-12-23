@@ -54,6 +54,11 @@ export interface IndexingConfig {
   autoIndexOnStartup: boolean;
   /** Maximum time retrieval tools wait for first-use auto-indexing. */
   autoIndexWaitMs: number;
+  /**
+   * How long retrieval waits for an exactly current index before it answers from
+   * the best complete catalog already in the store. 0 answers from one at once.
+   */
+  fallbackAfterMs: number;
   /** Maximum transient interprocess lock retries for auto-indexing. */
   autoIndexMaxRetries: number;
   /** Initial exponential retry delay after transient lock contention. */
@@ -313,6 +318,9 @@ export function parseConfig(raw: unknown): ParsedCodebaseIndexConfig {
     autoIndexWaitMs: typeof rawIndexing.autoIndexWaitMs === "number"
       ? Math.min(MAX_AUTO_INDEX_WAIT_MS, Math.max(0, Math.floor(rawIndexing.autoIndexWaitMs)))
       : defaultIndexing.autoIndexWaitMs,
+    fallbackAfterMs: typeof rawIndexing.fallbackAfterMs === "number"
+      ? Math.min(MAX_AUTO_INDEX_WAIT_MS, Math.max(0, Math.floor(rawIndexing.fallbackAfterMs)))
+      : defaultIndexing.fallbackAfterMs,
     autoIndexMaxRetries: typeof rawIndexing.autoIndexMaxRetries === "number"
       ? Math.min(10, Math.max(0, Math.floor(rawIndexing.autoIndexMaxRetries)))
       : defaultIndexing.autoIndexMaxRetries,

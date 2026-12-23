@@ -109,6 +109,26 @@ pub fn begin_write_transaction(conn: &mut Connection) -> DbResult<()> {
     Ok(())
 }
 
+/// Pins one committed snapshot: every later read on this connection sees it until
+/// the connection closes. `BEGIN` alone is deferred, so the first read takes the
+/// snapshot here instead of at some later query.
+pub fn begin_read_snapshot(conn: &mut Connection) -> DbResult<()> {
+    if !conn.is_autocommit() {
+        return Err(DbError::TransactionState(String::from(
+            "Cannot begin read snapshot: transaction already active",
+        )));
+    }
+
+    conn.execute_batch("BEGIN DEFERRED;")?;
+    let pinned: Result<i64, _> =
+        conn.query_row("SELECT COUNT(*) FROM metadata", [], |row| row.get(0));
+    if let Err(error) = pinned {
+        conn.execute_batch("ROLLBACK;")?;
+        return Err(error.into());
+    }
+    Ok(())
+}
+
 pub fn commit_write_transaction(conn: &mut Connection) -> DbResult<()> {
     if conn.is_autocommit() {
         return Err(DbError::TransactionState(String::from(

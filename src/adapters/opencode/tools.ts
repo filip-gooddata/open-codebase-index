@@ -39,6 +39,7 @@ import {
   searchCodebaseWithEffectiveness,
 } from "../../tools/operations.js";
 import { pr_impact } from "./pr-impact.js";
+import { retrievalTool } from "./retrieval-tool.js";
 import {
   executeCallGraph,
   executeCallGraphPath,
@@ -108,7 +109,7 @@ export function getIndexerForProject(directory: string): Indexer {
   return getOperationIndexerForProject(directory, DEFAULT_HOST);
 }
 
-export const codebase_context: ToolDefinition = tool({
+export const codebase_context: ToolDefinition = retrievalTool({
   description:
     "Use for repository orientation when layout, relevant symbols, or cross-file intent is unfamiliar, not before every repository tool. Request a compact first pass (tokenBudget: 600, limit: 5) and inspect the deduplicated, file-diverse evidence before broad reads or searches. Use implementation_lookup directly for known definitions and call_graph/call_graph_path directly for relationships. Explicit symbol and from/to routing remains supported. Read known paths and grep literal identifiers directly; do not infer runtime outcomes from snippets. Searches use the configured index, not an automatic cross-repository fan-out.",
   args: {
@@ -141,7 +142,7 @@ export const codebase_context: ToolDefinition = tool({
   },
 });
 
-export const codebase_edit_context: ToolDefinition = tool({
+export const codebase_edit_context: ToolDefinition = retrievalTool({
   description: "Optional compact PRE-EDIT TOOL for a known or suspected symbol. Returns token-bounded target source, direct callers and callees, or a risk-marked conceptual fallback when the target cannot be resolved.",
   args: {
     query: z.string().describe("The requested change or target behavior"),
@@ -163,7 +164,7 @@ export const codebase_edit_context: ToolDefinition = tool({
   },
 });
 
-export const codebase_peek: ToolDefinition = tool({
+export const codebase_peek: ToolDefinition = retrievalTool({
   description:
     "Metadata-only semantic location lookup. Returns file, line, name, and type WITHOUT code content. Use when you need likely locations; no preceding context call is required when the task is already scoped. Read known paths and grep literal identifiers directly. Searches use the configured index, not an automatic cross-repository fan-out.",
   args: {
@@ -255,7 +256,7 @@ export const index_logs: ToolDefinition = tool({
   },
 });
 
-export const find_similar: ToolDefinition = tool({
+export const find_similar: ToolDefinition = retrievalTool({
   description:
     "Find code similar to a given snippet. Use for duplicate detection, pattern discovery, or refactoring prep. Paste code and find semantically similar implementations elsewhere in the codebase.",
   args: {
@@ -287,7 +288,7 @@ export const find_similar: ToolDefinition = tool({
   },
 });
 
-export const codebase_search: ToolDefinition = tool({
+export const codebase_search: ToolDefinition = retrievalTool({
   description:
     "Search codebase by MEANING, not keywords, when matching implementation content is needed. Use a compact codebase_context first pass only if repository orientation is still needed, not before every search. Read known paths and grep literal identifiers directly. Searches use the configured index, not an automatic cross-repository fan-out.",
   args: {
@@ -322,7 +323,7 @@ export const codebase_search: ToolDefinition = tool({
   },
 });
 
-export const implementation_lookup: ToolDefinition = tool({
+export const implementation_lookup: ToolDefinition = retrievalTool({
   description:
     "Use directly for known-symbol definition questions. Returns authoritative source locations for functions, classes, methods, types, or variables and prefers implementations over tests, docs, examples, and fixtures. For callers or callees use call_graph; for dependency paths use call_graph_path.",
   args: {
@@ -338,7 +339,7 @@ export const implementation_lookup: ToolDefinition = tool({
   },
 });
 
-export const call_graph: ToolDefinition = tool({
+export const call_graph: ToolDefinition = retrievalTool({
   description:
     "Query the call graph by function or method name to find direct callers or callees. Unique names resolve automatically; use filePath only when duplicate names are reported."
     + " Supports relationship types: Call, MethodCall, Constructor, Import, Inherits, Implements.",
@@ -354,7 +355,7 @@ export const call_graph: ToolDefinition = tool({
   },
 });
 
-export const call_graph_path: ToolDefinition = tool({
+export const call_graph_path: ToolDefinition = retrievalTool({
   description:
     "Find the shortest connection path between two named symbols. Unique names resolve automatically; use fromFilePath or toFilePath only when duplicate endpoint names are reported.",
   args: {
@@ -407,7 +408,7 @@ export const remove_knowledge_base: ToolDefinition = tool({
 
 export { pr_impact };
 
-export const architecture_context: ToolDefinition = tool({
+export const architecture_context: ToolDefinition = retrievalTool({
   description: "Repository-scale architecture map backed by cited graph symbols and relationships. Use before focused retrieval when you need module boundaries, entry points, and safe next steps.",
   args: {
     query: z.string().nullable().optional().describe("Optional subsystem or planning focus"),
@@ -421,7 +422,7 @@ export const architecture_context: ToolDefinition = tool({
   },
 });
 
-export const code_communities: ToolDefinition = tool({
+export const code_communities: ToolDefinition = retrievalTool({
   description:
     "Discover natural module boundaries and hub symbols in the codebase using graph community detection. " +
     "Clusters symbols by call-graph connectivity, reports community memberships, and identifies hub nodes " +

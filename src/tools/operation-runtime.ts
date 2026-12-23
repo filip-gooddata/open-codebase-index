@@ -14,7 +14,8 @@ import {
 } from "../utils/effectiveness-metrics.js";
 import { countContextTokens } from "./utils.js";
 import { loadRuntimeConfig } from "./config-state.js";
-import { raceWithOperationSignal, throwIfOperationAborted } from "../utils/operation-control.js";
+import { getRetrievalScope, type RetrievalSource } from "./retrieval-fallback.js";
+import { throwIfOperationAborted } from "../utils/operation-control.js";
 
 export type IndexerCacheKey = `${HostMode}::${string}`;
 
@@ -204,22 +205,48 @@ export class AutoIndexRetrievalUnavailableError extends Error {
   }
 }
 
+/**
+ * Waits until retrieval can answer and returns the indexer to read from. That is
+ * a fallback reader when the index stays out of date and the tool call can say
+ * so (see withRetrievalFallback), and the project's own indexer otherwise.
+ */
 export async function ensureAutoIndexReadyForRetrieval(
   projectRoot: string | undefined,
   host: HostMode,
   control?: OperationControl,
-): Promise<void> {
+  options: { allowFallback?: boolean } = {},
+): Promise<Indexer> {
   throwIfOperationAborted(control?.signal);
   const root = getProjectRoot(projectRoot, host);
   getIndexerForProject(root, host);
-  const result = await raceWithOperationSignal(
-    waitForAutoIndexForRetrieval(root, host, control),
-    control?.signal,
-  );
+  const scope = options.allowFallback === false ? undefined : getRetrievalScope();
+  const source = await (scope
+    ? scope.resolve(getIndexerCacheKey(root, host), () => openRetrievalSource(root, host, control, true))
+    : openRetrievalSource(root, host, control, false));
+  return source.getIndexer();
+}
+
+/** The indexer this tool call already settled on, for steps that follow a gated operation. */
+export async function getActiveRetrievalIndexer(root: string, host: HostMode): Promise<Indexer> {
+  const source = await getRetrievalScope()?.settled(getIndexerCacheKey(root, host));
+  return source?.getIndexer() ?? getIndexerForProject(root, host);
+}
+
+async function openRetrievalSource(
+  root: string,
+  host: HostMode,
+  control: OperationControl | undefined,
+  allowFallback: boolean,
+): Promise<RetrievalSource> {
+  const result = await waitForAutoIndexForRetrieval(root, host, control, { allowFallback });
   if (!result.ready) {
     if (result.integrity && result.text) throw new IndexIntegrityError(result.text, result.integrity);
     throw new AutoIndexRetrievalUnavailableError(
       result.text ?? "Automatic indexing has not produced a readable index yet. Call index_status and retry.",
     );
   }
+  const { fallback } = result;
+  return fallback
+    ? { getIndexer: () => fallback.reader.indexer, fallback }
+    : { getIndexer: () => getIndexerForProject(root, host) };
 }

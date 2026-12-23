@@ -4,7 +4,7 @@ import { readdirSync, statSync, unlinkSync } from "node:fs";
 import * as path from "node:path";
 
 import { hashContent } from "../native/index.js";
-import { FILE_HASH_PAIRING_PREFIX } from "./fallback-catalog.js";
+import { FILE_HASH_PAIRING_PREFIX } from "./fallback/catalog.js";
 
 /** Metadata a catalog keys as `${prefix}.${hash24(catalogKey)}` and a new branch seeds from its base. */
 export const BRANCH_SEED_METADATA_PREFIXES = [

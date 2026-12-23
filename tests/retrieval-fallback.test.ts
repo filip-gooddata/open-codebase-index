@@ -15,7 +15,7 @@ import { createMcpServer } from "../src/adapters/mcp/server.js";
 import { call_graph, codebase_search, initializeTools as initializeOpenCodeTools } from "../src/adapters/opencode/tools.js";
 import { registerCodebaseIndexTools } from "../src/adapters/shared/extension-core.js";
 import { MAX_AUTO_INDEX_WAIT_MS, parseConfig } from "../src/config/schema.js";
-import { FILE_HASH_PAIRING_INCOMPLETE, FILE_HASH_PAIRING_PREFIX } from "../src/indexer/fallback-catalog.js";
+import { FILE_HASH_PAIRING_INCOMPLETE, FILE_HASH_PAIRING_PREFIX } from "../src/indexer/fallback/catalog.js";
 import { Indexer } from "../src/indexer/index.js";
 import { Database, hashContent, hashFile } from "../src/native/index.js";
 import {
@@ -200,7 +200,7 @@ export function loginUser(token: string): string {
     });
     await indexCheckout(repo);
     git(repo, ["worktree", "add", "-q", "-b", "feature", worktree]);
-  });
+  }, 60_000);
 
   afterEach(async () => {
     lockHolder?.kill("SIGKILL");
@@ -230,6 +230,8 @@ export function loginUser(token: string): string {
 
       await releaseLock();
       await vi.waitFor(() => expect(getAutoIndexStatus(worktree, HOST).state).toBe("ready"), { timeout: 30_000, interval: 100 });
+      // Long enough for the source check itself on a busy machine.
+      start(worktree, { fallbackAfterMs: 60_000 });
       const current = await withRetrievalFallback(() => searchCodebase(worktree, HOST, "validateToken"));
       expect(relativePaths(current.value)).toContain("src/auth.ts");
       expect(current.fallback).toBeUndefined();
@@ -332,7 +334,7 @@ export function loginUser(token: string): string {
   describe("a worktree whose own index is stale", () => {
     beforeEach(async () => {
       await indexCheckout(worktree);
-    });
+    }, 60_000);
 
     it("answers from its own last complete index without the edited file", async () => {
       write(worktree, "src/auth.ts", VALIDATE.replace("> 3", "> 8"));

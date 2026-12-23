@@ -1,9 +1,9 @@
-import type { Database, SymbolData } from "../native/index.js";
+import type { Database, SymbolData } from "../../native/index.js";
 
 import { existsSync } from "node:fs";
 
-import { hashContent, hashFile } from "../native/index.js";
-import { throwIfOperationAborted } from "../utils/operation-control.js";
+import { hashContent, hashFile } from "../../native/index.js";
+import { throwIfOperationAborted } from "../../utils/operation-control.js";
 
 /** Metadata prefix pairing a catalog's committed rows with the exact file-hash sidecar bytes written after them. */
 export const FILE_HASH_PAIRING_PREFIX = "index.fileHashCacheFingerprint";

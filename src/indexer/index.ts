@@ -65,7 +65,7 @@ import {
   FILE_HASH_PAIRING_INCOMPLETE,
   FILE_HASH_PAIRING_PREFIX,
   type FallbackCatalog,
-} from "./fallback-catalog.js";
+} from "./fallback/catalog.js";
 import { listWorktreeCatalogIdentities } from "../git/worktree-catalogs.js";
 import { analyzeQueryIntent, extractFilePathHint, isExplicitIdentifierLookup, stripFilePathHint } from "./intent-aware-ranking.js";
 import {

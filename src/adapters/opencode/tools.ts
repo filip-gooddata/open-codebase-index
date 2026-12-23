@@ -39,7 +39,7 @@ import {
   searchCodebaseWithEffectiveness,
 } from "../../tools/operations.js";
 import { pr_impact } from "./pr-impact.js";
-import { retrievalTool } from "./retrieval-tool.js";
+import { prependFallbackNotice, withRetrievalFallback } from "../../tools/retrieval-fallback.js";
 import {
   executeCallGraph,
   executeCallGraphPath,
@@ -107,6 +107,17 @@ export function getSharedIndexer(): Indexer {
 
 export function getIndexerForProject(directory: string): Indexer {
   return getOperationIndexerForProject(directory, DEFAULT_HOST);
+}
+
+/** Defines a tool whose text says when it was read from a fallback catalog. */
+function retrievalTool<Args extends ToolDefinition["args"]>(input: Parameters<typeof tool<Args>>[0]): ToolDefinition {
+  return tool<Args>({
+    ...input,
+    async execute(args, context) {
+      const { value: text, fallback } = await withRetrievalFallback(() => input.execute(args, context));
+      return fallback ? prependFallbackNotice(text, fallback) : text;
+    },
+  });
 }
 
 export const codebase_context: ToolDefinition = retrievalTool({

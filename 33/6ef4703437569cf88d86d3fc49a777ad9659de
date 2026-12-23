@@ -1,0 +1,23 @@
+native/src/bindings/database.rs
+  s_039f1ba1c497f2::t_73849efe56d42b 494-496,498-506,521-523
+tests/branch-seeding.test.ts
+  s_039f1ba1c497f2::t_c317713c46f722 502-523
+tests/database.test.ts
+  s_039f1ba1c497f2::t_91e2070c5aa27c 116-122,155-169
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "336ef4703437569cf88d86d3fc49a777ad9659de",
+  "prompts": {},
+  "sessions": {
+    "s_039f1ba1c497f2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2203230a-22ba-4498-9e86-7ab632b0496d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

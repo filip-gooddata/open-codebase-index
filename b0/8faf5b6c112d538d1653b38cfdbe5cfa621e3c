@@ -1,0 +1,31 @@
+src/adapters/mcp/operation-execution.ts
+  s_039f1ba1c497f2::t_fda905e582677b 13
+src/indexer/fallback/catalog.ts
+  s_039f1ba1c497f2::t_5752deac6fba07 62,83,93,97-109
+src/indexer/index.ts
+  s_039f1ba1c497f2::t_df0890ced13666 1482-1483,4858
+src/tools/operation-runtime.ts
+  s_039f1ba1c497f2::t_950d993993739f 17
+src/tools/operations.ts
+  s_039f1ba1c497f2::t_df9a20fb1aaac7 53
+src/tools/retrieval-fallback.ts
+  s_039f1ba1c497f2::t_f934c8c8b15509 25-33,59-62,81-83,89-97
+tests/retrieval-fallback.test.ts
+  s_039f1ba1c497f2::t_bc4f042d843b54 29,366,369,371,376-377,382-420
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b08faf5b6c112d538d1653b38cfdbe5cfa621e3c",
+  "prompts": {},
+  "sessions": {
+    "s_039f1ba1c497f2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2203230a-22ba-4498-9e86-7ab632b0496d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

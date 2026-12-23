@@ -1,0 +1,27 @@
+src/adapters/opencode/tools.ts
+  s_15d5fc2a880496::t_6689d2669f0983 42,112-122
+src/indexer/branch-prune.ts
+  s_15d5fc2a880496::t_4a2786bc81e6c6 7
+src/indexer/fallback/catalog.ts
+  s_15d5fc2a880496::t_dcd56ed6dab2d0 1,5-6
+src/indexer/index.ts
+  s_15d5fc2a880496::t_c7745f905f36a6 68
+tests/retrieval-fallback.test.ts
+  s_15d5fc2a880496::t_127c55a34a0637 18,203,233-234,337
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9cb24bba636376692505da87d6abce11e33273de",
+  "prompts": {},
+  "sessions": {
+    "s_15d5fc2a880496": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7a23978e-7e10-4f9c-8c29-c8dc878550cd",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

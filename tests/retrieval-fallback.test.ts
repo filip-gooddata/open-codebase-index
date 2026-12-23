@@ -331,6 +331,68 @@ export function loginUser(token: string): string {
     });
   });
 
+  describe("files edited at the wrong moment", () => {
+    const REPLACEMENT = "export function replacement(): boolean {\n  return false;\n}\n";
+
+    it("does not record content parsed after an edit under the hash taken before it", async () => {
+      const original = fs.readFileSync(path.join(repo, "src/retired.ts"), "utf-8");
+      const changed = original.replace("return 7", "return 8");
+      write(repo, "src/retired.ts", changed);
+      const indexer = new Indexer(repo, config(), HOST);
+      let edited = false;
+      const stats = await indexer.index((progress) => {
+        if (progress.phase !== "parsing" || edited) return;
+        edited = true;
+        write(repo, "src/retired.ts", "export function transientHelper(): number {\n  return 9;\n}\n");
+      });
+      await indexer.close();
+      expect(edited).toBe(true);
+      expect(stats.parseFailures).toEqual([expect.stringMatching(/^src\/retired\.ts: changed while it was being indexed/)]);
+      write(repo, "src/retired.ts", changed);
+      expect(JSON.parse(fs.readFileSync(sidecar("file-hashes.json", "main"), "utf-8"))).not.toHaveProperty("src/retired.ts");
+
+      write(worktree, "src/retired.ts", changed);
+      await holdLock();
+      start();
+      expect((await lookup("transientHelper")).value).toEqual([]);
+      await releaseLock();
+
+      await indexCheckout(repo);
+      expect(JSON.parse(fs.readFileSync(sidecar("file-hashes.json", "main"), "utf-8")))
+        .toHaveProperty(["src/retired.ts"], hashContent(changed));
+    });
+
+    it("drops a file edited between two steps of one answer", async () => {
+      await holdLock();
+      start();
+      const { value, fallback } = await withRetrievalFallback(async () => {
+        const graph = await getCallGraphData(worktree, HOST, { name: "validateToken", direction: "callers" });
+        write(worktree, "src/auth.ts", REPLACEMENT);
+        return { graph, definitions: await implementationLookup(worktree, HOST, "validateToken", { exactSymbol: true }) };
+      });
+      expect(value.graph.resolution.status).toBe("resolved");
+      expect(value.definitions).toEqual([]);
+      expect(fallback?.droppedFiles).toEqual(["src/auth.ts"]);
+    });
+
+    it("drops a file edited just before a search reads its source", async () => {
+      await holdLock();
+      start();
+      const readFile = fs.promises.readFile.bind(fs.promises);
+      const target = path.join(worktree, "src/auth.ts");
+      vi.spyOn(fs.promises, "readFile").mockImplementation((async (...args: Parameters<typeof readFile>) => {
+        if (args[0] === target) write(worktree, "src/auth.ts", REPLACEMENT);
+        return readFile(...args);
+      }) as typeof readFile);
+
+      const { value, fallback } = await withRetrievalFallback(() => searchCodebase(worktree, HOST, "validateToken"));
+      expect(fs.readFileSync(target, "utf-8")).toBe(REPLACEMENT);
+      expect(relativePaths(value)).not.toContain("src/auth.ts");
+      expect(value.length).toBeGreaterThan(0);
+      expect(fallback?.droppedFiles).toEqual(["src/auth.ts"]);
+    });
+  });
+
   describe("a worktree whose own index is stale", () => {
     beforeEach(async () => {
       await indexCheckout(worktree);

@@ -59,6 +59,11 @@ export function hashContent(content: string): string {
   return native.hashContent(content);
 }
 
+/** The hash hashFile gives a file holding exactly these bytes. */
+export function hashBytes(bytes: Buffer): string {
+  return native.hashBytes(bytes);
+}
+
 export function hashFile(filePath: string): string {
   return native.hashFile(filePath);
 }

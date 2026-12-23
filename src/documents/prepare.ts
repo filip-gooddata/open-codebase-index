@@ -2,7 +2,7 @@ import type { CodeChunk, ParsedFile } from "../native/index.js";
 
 import * as path from "node:path";
 
-import { parseFileAsText, parseFiles } from "../native/index.js";
+import { hashContent, parseFileAsText, parseFiles } from "../native/index.js";
 import { throwIfOperationAborted } from "../utils/operation-control.js";
 import { extractPdfText } from "./pdf.js";
 
@@ -19,6 +19,11 @@ export interface DocumentInput {
 
 function isPdf(filePath: string): boolean {
   return path.extname(filePath).toLowerCase() === ".pdf";
+}
+
+/** The hash an index records for a file, given the hash of its bytes. */
+export function recordedFileHash(filePath: string, sourceHash: string): string {
+  return isPdf(filePath) ? hashContent(`${sourceHash}:${PDF_EXTRACTION_VERSION}`) : sourceHash;
 }
 
 export async function prepareDocument(

@@ -96,6 +96,7 @@ describe("PDF Indexer integration", () => {
     });
 
     const callsAfterForce = embeddingCalls.length;
+    await expect(indexer.getIndexFreshness()).resolves.toMatchObject({ current: true });
     const unchanged = await indexer.index();
     expect(unchanged.indexedChunks).toBe(0);
     expect(embeddingCalls).toHaveLength(callsAfterForce);

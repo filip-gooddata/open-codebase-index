@@ -1,8 +1,9 @@
 import type { Database, SymbolData } from "../../native/index.js";
 
-import { existsSync } from "node:fs";
+import { statSync } from "node:fs";
 
-import { hashContent, hashFile } from "../../native/index.js";
+import { recordedFileHash } from "../../documents/prepare.js";
+import { hashBytes, hashContent, hashFile } from "../../native/index.js";
 import { throwIfOperationAborted } from "../../utils/operation-control.js";
 
 /** Metadata prefix pairing a catalog's committed rows with the exact file-hash sidecar bytes written after them. */
@@ -51,8 +52,9 @@ export function computeSymbolId(symbol: Omit<SymbolData, "id">, sourceHash: stri
 export class FallbackView {
   readonly catalog: FallbackCatalog;
   readonly database: Database;
-  private readonly verdicts = new Map<string, boolean>();
-  private readonly chunkVerdicts = new Map<string, boolean>();
+  /** File state when its content was confirmed, or null for a file left out for good. */
+  private readonly verdicts = new Map<string, string | null>();
+  private readonly chunkFiles = new Map<string, string | null>();
   private readonly dropped = new Set<string>();
   private symbolIds: Set<string> | null = null;
   private symbolFiles: Map<string, string> | null = null;
@@ -68,21 +70,34 @@ export class FallbackView {
     return [...this.dropped].sort();
   }
 
+  /** Answers from memory while the file's metadata is unchanged, since one answer asks many times. */
   servesFile(storedPath: string): boolean {
     const known = this.verdicts.get(storedPath);
-    if (known !== undefined) return known;
-    const verdict = this.verifyFile(storedPath);
-    this.verdicts.set(storedPath, verdict);
-    return verdict;
+    if (known === null) return false;
+    const state = this.readFileState(storedPath);
+    if (known !== undefined && known === state) return true;
+    // The state is read before the content, so an edit in between is seen next time.
+    const served = this.verifyFile(storedPath) && state !== null;
+    this.verdicts.set(storedPath, served ? state : null);
+    return served;
+  }
+
+  /** Whether bytes just read for the answer are what the catalog indexed. If not, the file is left out from here on. */
+  confirmSource(storedPath: string, bytes: Buffer): boolean {
+    if (!this.servesFile(storedPath)) return false;
+    if (recordedFileHash(storedPath, hashBytes(bytes)) === this.options.recordedHashes.get(storedPath)) return true;
+    this.verdicts.set(storedPath, null);
+    this.dropped.add(storedPath);
+    return false;
   }
 
   servesChunk(chunkId: string): boolean {
-    const known = this.chunkVerdicts.get(chunkId);
-    if (known !== undefined) return known;
-    const chunk = this.options.snapshot.getChunk(chunkId);
-    const verdict = chunk !== null && this.servesFile(chunk.filePath);
-    this.chunkVerdicts.set(chunkId, verdict);
-    return verdict;
+    let filePath = this.chunkFiles.get(chunkId);
+    if (filePath === undefined) {
+      filePath = this.options.snapshot.getChunk(chunkId)?.filePath ?? null;
+      this.chunkFiles.set(chunkId, filePath);
+    }
+    return filePath !== null && this.servesFile(filePath);
   }
 
   /** Whether the symbol a call edge resolved to is in a served file. */
@@ -121,19 +136,28 @@ export class FallbackView {
     const recorded = this.options.recordedHashes.get(storedPath);
     // Rows of other catalogs in the store, not a file this catalog lost.
     if (recorded === undefined || !this.options.isInScope(storedPath)) return false;
-    if (this.hashFileInBudget(this.options.resolvePath(storedPath)) === recorded
+    if (this.hashFileInBudget(storedPath) === recorded
       && (this.options.paired || this.rowsMatchHash(storedPath, recorded))) return true;
     this.dropped.add(storedPath);
     return false;
   }
 
-  private hashFileInBudget(filePath: string): string | null {
+  private readFileState(storedPath: string): string | null {
+    try {
+      const { dev, ino, size, mtimeMs, ctimeMs } = statSync(this.options.resolvePath(storedPath));
+      return `${dev}:${ino}:${size}:${mtimeMs}:${ctimeMs}`;
+    } catch {
+      return null;
+    }
+  }
+
+  private hashFileInBudget(storedPath: string): string | null {
     if (this.hashingMs >= MAX_HASHING_MS) return null;
     const startedAt = performance.now();
     try {
-      return existsSync(filePath) ? hashFile(filePath) : null;
+      return recordedFileHash(storedPath, hashFile(this.options.resolvePath(storedPath)));
     } catch {
-      // Unreadable here, so its content cannot be confirmed.
+      // Gone or unreadable here, so its content cannot be confirmed.
       return null;
     } finally {
       this.hashingMs += performance.now() - startedAt;

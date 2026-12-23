@@ -246,8 +246,8 @@ function exactSymbolSearchResults(
   projectRoot: string,
   query: string,
   options: { limit?: number; fileType?: string; directory?: string },
+  indexer: Pick<Indexer, "confirmSource" | "servesFile">,
   signal?: AbortSignal,
-  servesFile: (filePath: string) => boolean = () => true,
 ): SearchResult[] {
   const name = query.trim();
   const limit = options.limit ?? 5;
@@ -256,21 +256,24 @@ function exactSymbolSearchResults(
     throwIfOperationAborted(signal);
     return (symbol.id === name || symbolNameMatches(symbol, name))
       && exactSymbolMatchesScope(symbol, projectRoot, options)
-      && servesFile(symbol.filePath);
+      && indexer.servesFile(symbol.filePath);
   });
   throwIfOperationAborted(signal);
   return matching
     .sort((left, right) => left.filePath.localeCompare(right.filePath) || left.startLine - right.startLine)
     .slice(0, limit)
-    .map((symbol) => {
+    .flatMap((symbol) => {
       throwIfOperationAborted(signal);
       let content = "";
       try {
-        content = readFileSync(symbol.filePath, "utf-8")
+        const bytes = readFileSync(symbol.filePath);
+        if (!indexer.confirmSource(symbol.filePath, bytes)) return [];
+        content = bytes.toString("utf-8")
           .split("\n")
           .slice(symbol.startLine - 1, symbol.endLine)
           .join("\n");
       } catch {
+        if (!indexer.servesFile(symbol.filePath)) return [];
         // Keep canonical coordinates, but never substitute a marker for source bytes.
       }
       return {
@@ -522,8 +525,8 @@ export async function implementationLookupForIndexer(
       projectRoot,
       query,
       options,
+      indexer,
       control?.signal,
-      (filePath) => indexer.servesFile(filePath),
     );
     throwIfOperationAborted(control?.signal);
     return results;
@@ -1368,6 +1371,7 @@ export async function getArchitectureContextForIndexer(
 
   return buildArchitectureContext(params, communities, centrality, couplings, {
     projectRoot,
+    confirmSource: (filePath, bytes) => indexer.confirmSource(filePath, bytes),
     sourceSymbols: visualization.symbols,
     focusedSymbols,
     graphCoverage: summarizeCallGraphCoverage(scopedSymbols, scopedEdges),

@@ -30,6 +30,7 @@ import {
   generateChunkHash,
   ChunkMetadata,
   ChunkData,
+  hashBytes,
   hashFile,
   hashContent,
   extractCalls,
@@ -177,7 +178,7 @@ import {
   type KnowledgeBaseReuseEntry,
 } from "./knowledge-base-reuse.js";
 import { getPackageVersion } from "../package-metadata.js";
-import { generatePreparedChunkId, PDF_EXTRACTION_VERSION, prepareDocument, prepareDocuments } from "../documents/prepare.js";
+import { generatePreparedChunkId, PDF_EXTRACTION_VERSION, prepareDocument, prepareDocuments, recordedFileHash } from "../documents/prepare.js";
 import { PdfExtractionError } from "../documents/pdf.js";
 import {
   prepareScipTypeScriptEnrichment,
@@ -4265,6 +4266,15 @@ export class Indexer {
     }
   }
 
+  /** Text of a source file, checked to be what a fallback catalog indexed. */
+  private async readIndexedSource(storedPath: string, filePath: string): Promise<string> {
+    const bytes = await fsPromises.readFile(filePath);
+    if (this.fallback && !this.fallback.view.confirmSource(storedPath, bytes)) {
+      throw new Error("File changed since the fallback catalog indexed it");
+    }
+    return bytes.toString("utf-8");
+  }
+
   private async readChunkContent(
     metadata: ChunkMetadata,
     filePath: string,
@@ -4274,7 +4284,7 @@ export class Indexer {
     if (isMarkupFilePath(filePath)) {
       let pending = markupContentCache.get(filePath);
       if (!pending) {
-        pending = fsPromises.readFile(filePath, "utf-8").then((content) => {
+        pending = this.readIndexedSource(metadata.filePath, filePath).then((content) => {
           const [parsed] = parseFiles(
             [{ path: filePath, content }],
             this.config.indexing.linesPerChunk,
@@ -4300,7 +4310,7 @@ export class Indexer {
       return { content, startLine: metadata.startLine, endLine: metadata.endLine };
     }
 
-    const source = await fsPromises.readFile(filePath, "utf-8");
+    const source = await this.readIndexedSource(metadata.filePath, filePath);
     const hasTerminalNewline = source.endsWith("\n");
     const lines = source.split("\n");
     if (hasTerminalNewline) lines.pop();
@@ -4845,6 +4855,19 @@ export class Indexer {
       droppedFiles: () => view.droppedFiles,
       close: () => view.close(),
     };
+  }
+
+  /**
+   * Whether source bytes just read are what a fallback catalog's rows describe.
+   * Always true for an ordinary reader, whose whole index was checked instead.
+   */
+  confirmSource(filePath: string, bytes: Buffer): boolean {
+    return this.fallback?.view.confirmSource(this.toStoredFilePath(filePath), bytes) ?? true;
+  }
+
+  /** Leaves out results of files edited while a fallback answer was being built. */
+  private keepUnchangedResults(results: SearchResult[]): SearchResult[] {
+    return this.fallback ? results.filter((result) => this.servesFile(result.filePath)) : results;
   }
 
   /** False only for a fallback reader, for a file whose content here is not what its catalog indexed. */
@@ -6551,10 +6574,7 @@ export class Indexer {
       const storedPath = this.toStoredFilePath(file.path);
       let currentHash: string;
       try {
-        const sourceHash = hashFile(file.path);
-        currentHash = path.extname(storedPath).toLowerCase() === ".pdf"
-          ? hashContent(`${sourceHash}:${PDF_EXTRACTION_VERSION}`)
-          : sourceHash;
+        currentHash = recordedFileHash(storedPath, hashFile(file.path));
       } catch (error) {
         throwIfOperationAborted(signal);
         // A file that is unreadable at the OS level (e.g., an LSM denial that
@@ -7070,6 +7090,11 @@ export class Indexer {
         const loadedEntries = await Promise.all(descriptorBatch.map(async (descriptor) => {
           try {
             const bytes = await fsPromises.readFile(descriptor.materializedPath);
+            if (recordedFileHash(descriptor.storedPath, hashBytes(bytes)) !== descriptor.hash) {
+              // Its rows would be recorded under the hash of other content. Without
+              // a recorded hash the next run indexes it, and its importers, again.
+              throw new Error("changed while it was being indexed; the next refresh picks it up");
+            }
             return { descriptor, bytes };
           } catch (error) {
             if (isOperationInterruption(error)) throw error;
@@ -8426,7 +8451,7 @@ export class Indexer {
     const metadataOnly = options?.metadataOnly ?? false;
     const markupContentCache: MarkupChunkContentCache = new Map();
 
-    return Promise.all(
+    return this.keepUnchangedResults(await Promise.all(
       finalResults.map(async (r) => {
         let content = "";
         let contextStartLine = r.metadata.startLine;
@@ -8465,7 +8490,7 @@ export class Indexer {
           documentLocation: r.metadata.documentLocation,
         };
       })
-    );
+    ));
   }
 
   private async keywordSearch(
@@ -8689,7 +8714,7 @@ export class Indexer {
       throwIfOperationAborted(options.signal);
       let hash: string;
       try {
-        hash = hashFile(file.path);
+        hash = recordedFileHash(file.path, hashFile(file.path));
       } catch (error) {
         // An unreadable file (OS-level EPERM/EACCES) makes freshness unknowable;
         // treat the index as not-current so the next index_codebase run rebuilds
@@ -9696,7 +9721,7 @@ export class Indexer {
     });
 
     const markupContentCache: MarkupChunkContentCache = new Map();
-    return Promise.all(
+    return this.keepUnchangedResults(await Promise.all(
       filtered.map(async (r) => {
         let content = "";
         const resolvedFilePath = this.resolveStoredFilePath(r.metadata.filePath);
@@ -9731,7 +9756,7 @@ export class Indexer {
           documentLocation: r.metadata.documentLocation,
         };
       })
-    );
+    ));
   }
 
   async getCallers(targetName: string, callTypeFilter?: string): Promise<CallEdgeData[]> {

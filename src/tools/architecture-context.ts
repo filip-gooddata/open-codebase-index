@@ -53,8 +53,12 @@ export interface ArchitectureRecentActivity {
   filePaths: string[];
 }
 
+type ConfirmSource = (filePath: string, bytes: Buffer) => boolean;
+
 export interface ArchitectureContextSources {
   projectRoot?: string;
+  /** Whether source bytes just read are the ones the symbols came from. No excerpt is taken from other ones. */
+  confirmSource?: ConfirmSource;
   sourceSymbols?: SymbolData[];
   focusedSymbols?: SymbolData[];
   graphCoverage?: CallGraphCoverage;
@@ -278,6 +282,7 @@ function sourceEvidence(
   symbol: SymbolData,
   projectRoot: string | undefined,
   fileCache: Map<string, string[] | null>,
+  confirmSource: ConfirmSource,
 ): ArchitectureSourceEvidence {
   let lines = fileCache.get(symbol.filePath);
   if (lines === undefined) {
@@ -285,7 +290,8 @@ function sourceEvidence(
       const sourcePath = projectRoot && !path.isAbsolute(symbol.filePath)
         ? path.resolve(projectRoot, symbol.filePath)
         : symbol.filePath;
-      lines = readFileSync(sourcePath, "utf8").split(/\r?\n/);
+      const bytes = readFileSync(sourcePath);
+      lines = confirmSource(symbol.filePath, bytes) ? bytes.toString("utf8").split(/\r?\n/) : null;
     } catch {
       lines = null;
     }
@@ -310,9 +316,10 @@ function evidenceForCommunityMember(
   symbolById: Map<string, SymbolData>,
   projectRoot: string | undefined,
   fileCache: Map<string, string[] | null>,
+  confirmSource: ConfirmSource,
 ): ArchitectureSourceEvidence {
   const symbol = symbolById.get(member.symbolId);
-  if (symbol) return sourceEvidence(symbol, projectRoot, fileCache);
+  if (symbol) return sourceEvidence(symbol, projectRoot, fileCache, confirmSource);
   return {
     symbolId: member.symbolId,
     symbol: member.symbolName,
@@ -329,6 +336,7 @@ function buildCommunityModules(
   depth: number,
   projectRoot: string | undefined,
   fileCache: Map<string, string[] | null>,
+  confirmSource: ConfirmSource,
 ): { modules: ArchitectureModuleCandidate[]; scopedMembers: CommunityData[] } {
   const queryRequested = Boolean(input.query?.trim());
   const focusIds = new Set(focusedSymbols.map((symbol) => symbol.id));
@@ -365,7 +373,7 @@ function buildCommunityModules(
       symbolCount: members.length,
       source: "community" as const,
       evidence: ordered.slice(0, depth + 1).map((member) =>
-        evidenceForCommunityMember(member, symbolById, projectRoot, fileCache)
+        evidenceForCommunityMember(member, symbolById, projectRoot, fileCache, confirmSource)
       ),
       focusRank: Math.min(...members.map((member) => focusRanks.get(member.symbolId) ?? Number.POSITIVE_INFINITY)),
     };
@@ -384,6 +392,7 @@ function buildDirectoryModules(
   depth: number,
   projectRoot: string | undefined,
   fileCache: Map<string, string[] | null>,
+  confirmSource: ConfirmSource,
 ): ArchitectureModuleCandidate[] {
   const queryRequested = Boolean(input.query?.trim());
   const candidates = (queryRequested ? focusedSymbols : sourceSymbols).filter((symbol) =>
@@ -416,7 +425,7 @@ function buildDirectoryModules(
       label: module.label,
       symbolCount: members.length,
       source: "directory" as const,
-      evidence: members.slice(0, depth + 1).map((symbol) => sourceEvidence(symbol, projectRoot, fileCache)),
+      evidence: members.slice(0, depth + 1).map((symbol) => sourceEvidence(symbol, projectRoot, fileCache, confirmSource)),
       focusRank: Math.min(...members.map((symbol) => focusRanks.get(symbol.id) ?? Number.POSITIVE_INFINITY)),
     };
   }).sort((left, right) => {
@@ -552,6 +561,7 @@ export function buildArchitectureContext(
   const focusedSymbols = sources.focusedSymbols ?? [];
   const graphCoverage = sources.graphCoverage;
   const fileCache = new Map<string, string[] | null>();
+  const confirmSource = sources.confirmSource ?? (() => true);
   const queryRequested = Boolean(input.query?.trim());
 
   const communityResult = buildCommunityModules(
@@ -562,11 +572,12 @@ export function buildArchitectureContext(
     depth,
     projectRoot,
     fileCache,
+    confirmSource,
   );
   const sourceFallback = communityResult.modules.length === 0
     && (!queryRequested || focusedSymbols.length > 0);
   const moduleCandidates = sourceFallback
-    ? buildDirectoryModules(sourceSymbols, focusedSymbols, input, depth, projectRoot, fileCache)
+    ? buildDirectoryModules(sourceSymbols, focusedSymbols, input, depth, projectRoot, fileCache, confirmSource)
     : communityResult.modules;
   const graphModuleIds = new Map(
     communityResult.modules

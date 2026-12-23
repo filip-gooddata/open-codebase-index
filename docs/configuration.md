@@ -410,6 +410,7 @@ Ollama server is stopped. The standard suite uses deterministic HTTP replicas wi
 | `autoIndex` | `false` | Run first-use automatic indexing for retrieval tools |
 | `autoIndexOnStartup` | `true` | Run the automatic index when a server starts. `false` skips only that run; retrieval-triggered refresh and watchers still run. Usually set per role in a [repository config](#repository-config-and-shared-store) |
 | `autoIndexWaitMs` | `10000` | Maximum time a retrieval call waits for automatic indexing or for another session's index refresh, in ms. Values are clamped to 0-600000. MCP calls report progress while they wait |
+| `fallbackAfterMs` | `15000` | How long a retrieval tool waits for an exactly current index before it answers from the best complete catalog already in the store, in ms. Values are clamped to 0-600000. `0` answers from one at once, without waiting for the source check, so every answer then carries the notice. See [Answers while the index refreshes](#answers-while-the-index-refreshes) |
 | `autoIndexMaxRetries` | `5` | Transient lock retries |
 | `autoIndexRetryDelayMs` | `100` | Initial retry delay |
 | `watchFiles` | `true` | Watch files and branches for incremental updates |
@@ -464,6 +465,25 @@ Example:
   }
 }
 ```
+
+### Answers while the index refreshes
+
+With `autoIndex` on, a retrieval tool first checks whether the index matches the checkout and requests a refresh if it does not. A refresh of a large repository can take minutes, and refreshes of one shared store run one at a time. When the index is still not current after `fallbackAfterMs` (or after `autoIndexWaitMs`, if that is shorter), the tool answers from a catalog the store already holds, without the writer lock, and the refresh goes on in the background:
+
+1. The branch's own last complete catalog, for example after an edit or a commit.
+2. Otherwise the indexed branch that a new branch would be seeded from: complete, at the current storage version, without failed batches, and nearest to `HEAD`. This serves a new linked worktree.
+
+The answer never describes content that this checkout does not have. Each file that would appear in it is hashed and compared with the hash the catalog recorded. Files that changed, are gone or are excluded here are left out, more candidates are fetched in their place, and paths point at this checkout. The whole answer reads one database snapshot, so another process can refresh or prune the catalog meanwhile. Files that exist only in this checkout are missing until it is indexed.
+
+Such an answer starts with an `INDEX WARNING` that names the catalog's branch and commit and up to five left-out files. **It is incomplete: a missing result, caller or path does not prove there is none.** The warning is not counted in a tool's `tokenBudget`. MCP structured content and Pi details that are objects also get an `indexFallback` field with the same facts.
+
+A tool keeps waiting up to `autoIndexWaitMs`, as before, when no catalog can serve, and in these cases:
+
+- `pr_impact`, because the changed files are what a fallback would leave out, and `code_communities` with a `branch`.
+- The `ocbi` CLI, whose process ends before a background refresh could finish.
+- Structural mode, `scope: "global"`, SCIP enrichment, prepared branch catalogs and projects without a Git branch.
+
+A broken vector index, an incompatible embedding model, a pending storage migration and an unreadable store fail at once as before. So does a branch with failed embedding batches: no refresh is started for those, and a warning on each answer would hide a fault that needs `index_codebase`.
 
 ## Search defaults
 

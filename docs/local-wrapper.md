@@ -193,6 +193,11 @@ in step 2. Restarting every agent session after step 2 gets there. Then:
 - `indexing.autoIndexWaitMs: 360000` in the example. Retrieval waits this long for a refresh that
   another session is running instead of failing at once. The package caps it at 600000. Keep each
   host's tool timeout above it.
+- `indexing.fallbackAfterMs` (default 15000). After this long, retrieval stops waiting and answers
+  from the worktree's own last index or the nearest indexed branch, leaving out files that differ
+  and saying that the answer is incomplete. The full `autoIndexWaitMs` then applies only to
+  `pr_impact` and when no catalog can serve. See
+  [Answers while the index refreshes](configuration.md#answers-while-the-index-refreshes).
 - `checkouts.secondary.watchFiles: false`: hundreds of watchers on one store cost more than they
   save. `autoIndexOnStartup: false` for secondaries leaves their first index to the
   post-checkout hook or to the first retrieval.
@@ -214,7 +219,8 @@ in step 2. Restarting every agent session after step 2 gets there. Then:
   (`checkouts.primary.path`, else the main worktree of a normal clone) and fails at once when the
   package refuses that checkout as secondary. Other failures, such as `INDEX_BUSY`, are retried.
 - One process indexes a store at a time (`indexing.lock`). The CLI returns `INDEX_BUSY`; MCP
-  retrieval waits up to `autoIndexWaitMs`.
+  retrieval waits up to `fallbackAfterMs` and then answers from another catalog, or up to
+  `autoIndexWaitMs` when none can serve.
 - Each server resolves its store and role once. After editing the repository config, restart the
   servers; `index_status` reports the change until then.
 - Nothing restarts a server that dies. Reconnect the MCP server or restart the session.

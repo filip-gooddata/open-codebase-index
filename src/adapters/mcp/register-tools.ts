@@ -57,6 +57,7 @@ import {
   removeKnowledgeBase,
   searchCodebaseWithEffectiveness,
 } from "../../tools/operations.js";
+import { withNoticeInContent, withRetrievalFallback } from "../../tools/retrieval-fallback.js";
 import type { McpServerRuntime } from "./shared.js";
 import { executeMcpOperation, type McpOperationExtra } from "./operation-execution.js";
 import { TOOL_NAME } from "../../tools/tool-names.js";
@@ -92,7 +93,16 @@ function registerMcpTool<Shape extends ZodRawShapeCompat>(
     runtime,
     name,
     extra,
-    (control) => handler(args, control),
+    async (control) => {
+      const { value: result, fallback } = await withRetrievalFallback(() => handler(args, control));
+      if (!fallback || result.isError) return result;
+      return {
+        ...result,
+        content: withNoticeInContent(result.content, fallback),
+        // Only where the tool returns one already: some clients show it instead of the text.
+        ...(result.structuredContent ? { structuredContent: { ...result.structuredContent, indexFallback: fallback } } : {}),
+      };
+    },
   );
   Reflect.apply(server.tool, server, [name, description, schema, callback]);
 }

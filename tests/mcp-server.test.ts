@@ -193,6 +193,7 @@ vi.mock("../src/indexer/index.js", () => {
     forceIndex = vi.fn().mockImplementation(async () => mockIndexResult);
     getStatus = vi.fn().mockImplementation(async () => mockStatusResult);
     getConfiguredScope = vi.fn().mockReturnValue("project");
+    servesFile = (): boolean => true;
     healthCheck = vi.fn().mockImplementation(async () => mockHealthCheckResult);
     clearIndex = vi.fn().mockResolvedValue(undefined);
     getCallGraphSymbols = vi.fn().mockResolvedValue([

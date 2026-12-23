@@ -4,6 +4,7 @@ import { Type } from "typebox";
 import { getCallGraphData, getCallGraphPath } from "../../tools/operations.js";
 import { formatCallGraphPathResult, formatCallGraphResult } from "../../tools/utils.js";
 import { TOOL_NAME } from "../../tools/tool-names.js";
+import { withFallbackNotices } from "./retrieval-tools.js";
 
 const HOST = "pi" as const;
 
@@ -21,6 +22,7 @@ function projectRoot(ctx: { cwd?: string } | undefined): string | undefined {
  * source across every registered tool.
  */
 export function registerCallGraphTools(pi: Pick<ExtensionAPI, "registerTool">, schema: typeof Type = Type): void {
+  const tools = withFallbackNotices(pi);
   const RelationshipType = schema.Union([
     schema.Literal("Call"),
     schema.Literal("MethodCall"),
@@ -30,7 +32,7 @@ export function registerCallGraphTools(pi: Pick<ExtensionAPI, "registerTool">, s
     schema.Literal("Implements"),
   ]);
 
-  pi.registerTool({
+  tools.registerTool({
     name: TOOL_NAME.CALL_GRAPH,
     label: "Call Graph",
     description: "Find callers or callees by function or method name. Unique names resolve automatically; use filePath when duplicate names are reported.",
@@ -47,7 +49,7 @@ export function registerCallGraphTools(pi: Pick<ExtensionAPI, "registerTool">, s
     },
   });
 
-  pi.registerTool({
+  tools.registerTool({
     name: TOOL_NAME.CALL_GRAPH_PATH,
     label: "Call Graph Path",
     description: "Find a call path between two named functions or methods. Use fromFilePath or toFilePath when duplicate endpoints are reported.",

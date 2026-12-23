@@ -62,6 +62,12 @@ export class Database {
     this.inner.beginWriteTransaction();
   }
 
+  /** Pins one committed snapshot for every later read on this connection, until `close()`. */
+  beginReadSnapshot(): void {
+    this.throwIfClosed();
+    this.inner.beginReadSnapshot();
+  }
+
   commitWriteTransaction(): void {
     this.throwIfClosed();
     this.inner.commitWriteTransaction();

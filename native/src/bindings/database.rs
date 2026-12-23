@@ -160,6 +160,13 @@ impl Database {
     }
 
     #[napi]
+    pub fn begin_read_snapshot(&self) -> Result<()> {
+        self.with_conn_mut(|conn| {
+            db::begin_read_snapshot(conn).map_err(|e| Error::from_reason(e.to_string()))
+        })
+    }
+
+    #[napi]
     pub fn commit_write_transaction(&self) -> Result<()> {
         self.with_conn_mut(|conn| {
             db::commit_write_transaction(conn).map_err(|e| Error::from_reason(e.to_string()))

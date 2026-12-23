@@ -112,8 +112,8 @@ describe("retrieval while this checkout's index is not current", () => {
     }
   }
 
-  async function indexCheckout(root: string): Promise<void> {
-    const indexer = new Indexer(root, config(), HOST);
+  async function indexCheckout(root: string, overrides: Record<string, unknown> = {}): Promise<void> {
+    const indexer = new Indexer(root, config({}, overrides), HOST);
     await indexer.index();
     await indexer.close();
   }
@@ -563,6 +563,28 @@ export function loginUser(token: string): string {
       } finally {
         reader?.close();
       }
+    });
+
+    it("checks knowledge-base files too, and serves only those configured here", async () => {
+      const knowledgeBase = path.join(tempDir, "notes");
+      write(knowledgeBase, "guide.ts", "export function guideEntry(): string {\n  return \"guide\";\n}\n");
+      const guide = path.join(knowledgeBase, "guide.ts");
+      await indexCheckout(repo, { knowledgeBases: [knowledgeBase] });
+      const guideResults = async (overrides: Record<string, unknown>): Promise<{ found: boolean; dropped?: string[] }> => {
+        initializeTools(worktree, config({}, overrides), HOST);
+        const reader = await getIndexerForProject(worktree, HOST).openFallbackReader();
+        try {
+          const results = await reader!.indexer.search("guideEntry");
+          return { found: results.some((result) => result.filePath === guide), dropped: reader?.droppedFiles() };
+        } finally {
+          reader?.close();
+        }
+      };
+
+      expect(await guideResults({ knowledgeBases: [knowledgeBase] })).toEqual({ found: true, dropped: [] });
+      expect(await guideResults({})).toEqual({ found: false, dropped: [] });
+      fs.appendFileSync(guide, "// edited\n");
+      expect(await guideResults({ knowledgeBases: [knowledgeBase] })).toEqual({ found: false, dropped: [guide] });
     });
 
     it("offers no fallback where a catalog's content cannot be proven", () => {

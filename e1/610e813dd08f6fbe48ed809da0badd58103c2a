@@ -1,0 +1,31 @@
+CHANGELOG.md
+  s_15d5fc2a880496::t_6bf90c23544636 10-13
+docs/configuration.md
+  s_15d5fc2a880496::t_1ad26f121e3e66 413,469-487
+docs/local-wrapper.md
+  s_15d5fc2a880496::t_452c3e56f5ed09 194-198,220-221
+docs/tools.md
+  s_15d5fc2a880496::t_9a3ecef63d93ef 173-174
+src/utils/auto-index.ts
+  s_15d5fc2a880496::t_0c8a64d8651f0a 348-349,592-603,853-855,858,884,1167-1170,1248
+tests/auto-index-shared-refresh-wait.test.ts
+  s_15d5fc2a880496::t_f4d97923c07f71 133-210
+tests/retrieval-fallback.test.ts
+  s_15d5fc2a880496::t_999f9444e3e3f7 218-219
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e1610e813dd08f6fbe48ed809da0badd58103c2a",
+  "prompts": {},
+  "sessions": {
+    "s_15d5fc2a880496": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7a23978e-7e10-4f9c-8c29-c8dc878550cd",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

@@ -87,28 +87,46 @@ describe("Database", () => {
       db.addSymbolsToBranchBatch("main", symbols.map((symbol) => symbol.id));
     }
 
-    it("copies the chunk and symbol catalog into the target branch", () => {
+    it("copies the chunk and symbol catalog into the target branch", async () => {
       seedSource();
 
-      expect(db.copyBranchCatalog("main", "feature")).toEqual({ chunks: 2, symbols: 2 });
+      expect(await db.copyBranchCatalog("main", "feature")).toEqual({ chunks: 2, symbols: 2 });
       expect(db.getBranchChunkIds("feature").sort()).toEqual(["chunk-a", "chunk-b"]);
       expect(db.getBranchSymbolIds("feature").sort()).toEqual(["symbol-a", "symbol-b"]);
       expect(db.getBranchChunkIds("main").sort()).toEqual(["chunk-a", "chunk-b"]);
     });
 
-    it("keeps existing target rows and copies nothing from an unknown branch", () => {
+    it("keeps existing target rows and copies nothing from an unknown branch", async () => {
       seedSource();
       db.addChunksToBranchBatch("feature", ["chunk-a"]);
 
-      expect(db.copyBranchCatalog("main", "feature")).toEqual({ chunks: 1, symbols: 2 });
-      expect(db.copyBranchCatalog("missing", "other")).toEqual({ chunks: 0, symbols: 0 });
+      expect(await db.copyBranchCatalog("main", "feature")).toEqual({ chunks: 1, symbols: 2 });
+      expect(await db.copyBranchCatalog("missing", "other")).toEqual({ chunks: 0, symbols: 0 });
       expect(db.getBranchChunkIds("other")).toEqual([]);
     });
 
-    it("fails fast after close", () => {
+    it("copies metadata with the rows, and leaves out keys the source lacks", async () => {
+      seedSource();
+      db.setMetadata("version.main", "3");
+      await db.copyBranchCatalog("main", "feature", [["version.main", "version.feature"], ["hash.main", "hash.feature"]]);
+      expect(db.getMetadata("version.feature")).toBe("3");
+      expect(db.getMetadata("hash.feature")).toBeNull();
+    });
+
+    it("leaves the connection usable while it copies, and refuses inside a transaction", async () => {
+      seedSource();
+      const copying = db.copyBranchCatalog("main", "feature");
+      expect(db.getBranchChunkIds("main")).toHaveLength(2);
+      await copying;
+      db.beginWriteTransaction();
+      await expect(db.copyBranchCatalog("main", "other")).rejects.toThrow("transaction is active");
+      db.rollbackWriteTransaction();
+    });
+
+    it("fails fast after close", async () => {
       db.close();
 
-      expect(() => db.copyBranchCatalog("main", "feature")).toThrow("Database is closed");
+      await expect(db.copyBranchCatalog("main", "feature")).rejects.toThrow("Database is closed");
     });
   });
 

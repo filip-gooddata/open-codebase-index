@@ -322,7 +322,7 @@ describe("vector index integrity", () => {
       const current = database.getAllBranches()[0];
       expect(current).toBeTruthy();
       // Another branch's catalog keeps a chunk that this branch no longer has.
-      database.copyBranchCatalog(current, "other-branch");
+      await database.copyBranchCatalog(current, "other-branch");
       const onlyElsewhere = keys[0];
       expect(database.deleteBranchChunksForBranch(current, [onlyElsewhere])).toBe(1);
       expect(database.getBranchChunkIds(current)).not.toContain(onlyElsewhere);

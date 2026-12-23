@@ -2,8 +2,37 @@ use crate::{
     community, db, CallEdgeData, CallEdgeFingerprintData, CentralityData, CommunityCouplingData,
     CommunityData, CommunityRelationshipData, PathHopData, ReachabilityData, SymbolData,
 };
-use napi::bindgen_prelude::{Buffer, Error, Result};
+use napi::bindgen_prelude::{AsyncTask, Buffer, Error, Result};
+use napi::{Env, Task};
 use napi_derive::napi;
+
+/// Copies a branch catalog on a worker thread. In a large store that takes a minute or more, which
+/// would otherwise stop the process from answering anything.
+pub struct CopyBranchCatalogTask {
+    db_path: String,
+    from_branch: String,
+    to_branch: String,
+    metadata_keys: Vec<(String, String)>,
+}
+
+impl Task for CopyBranchCatalogTask {
+    type Output = (usize, usize);
+    type JsValue = Vec<u32>;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        db::copy_branch_catalog_in_file(
+            std::path::Path::new(&self.db_path),
+            &self.from_branch,
+            &self.to_branch,
+            &self.metadata_keys,
+        )
+        .map_err(|e| Error::from_reason(e.to_string()))
+    }
+
+    fn resolve(&mut self, _env: Env, (chunks, symbols): Self::Output) -> Result<Self::JsValue> {
+        Ok(vec![chunks as u32, symbols as u32])
+    }
+}
 
 #[napi]
 pub struct Database {
@@ -454,13 +483,34 @@ impl Database {
         })
     }
 
-    #[napi]
-    pub fn copy_branch_catalog(&self, from_branch: String, to_branch: String) -> Result<Vec<u32>> {
-        self.with_conn_mut(|conn| {
-            let (chunks, symbols) = db::copy_branch_catalog(conn, &from_branch, &to_branch)
-                .map_err(|e| Error::from_reason(e.to_string()))?;
-            Ok(vec![chunks as u32, symbols as u32])
-        })
+    /// `metadata_keys` alternates source and target keys copied in the same transaction.
+    #[napi(ts_return_type = "Promise<Array<number>>")]
+    pub fn copy_branch_catalog(
+        &self,
+        from_branch: String,
+        to_branch: String,
+        metadata_keys: Vec<String>,
+    ) -> Result<AsyncTask<CopyBranchCatalogTask>> {
+        let db_path = self.with_conn(|conn| {
+            if !conn.is_autocommit() {
+                return Err(Error::from_reason(
+                    "Cannot copy a branch catalog while a transaction is active",
+                ));
+            }
+            conn.path()
+                .filter(|path| !path.is_empty())
+                .map(String::from)
+                .ok_or_else(|| Error::from_reason("Cannot copy a branch catalog in memory"))
+        })?;
+        Ok(AsyncTask::new(CopyBranchCatalogTask {
+            db_path,
+            from_branch,
+            to_branch,
+            metadata_keys: metadata_keys
+                .chunks_exact(2)
+                .map(|pair| (pair[0].clone(), pair[1].clone()))
+                .collect(),
+        }))
     }
 
     #[napi]

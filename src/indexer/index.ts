@@ -2519,11 +2519,11 @@ export class Indexer {
     const targetMetadataKeys = BRANCH_SEED_METADATA_PREFIXES.map((prefix) =>
       this.getBranchMetadataKeyForCatalogKey(prefix, branchCatalogKey));
     try {
-      database.copyBranchCatalog(ancestor, branchCatalogKey);
-      BRANCH_SEED_METADATA_PREFIXES.forEach((prefix, index) => {
-        const value = database.getMetadata(this.getBranchMetadataKeyForCatalogKey(prefix, ancestor));
-        if (value !== null) database.setMetadata(targetMetadataKeys[index], value);
-      });
+      // Readers can see the rows long before the copy returns. With the version
+      // metadata in the same transaction they do not take them for an old format.
+      await database.copyBranchCatalog(ancestor, branchCatalogKey, BRANCH_SEED_METADATA_PREFIXES.map((prefix, index) =>
+        [this.getBranchMetadataKeyForCatalogKey(prefix, ancestor), targetMetadataKeys[index]] as const));
+      throwIfOperationAborted(signal);
       const hashCacheBytes = readFileSync(this.getProjectArtifactPathForCatalogKey("file-hashes.json", ancestor));
       const dependencyGraphPath = this.getProjectArtifactPathForCatalogKey("file-dependencies.json", ancestor);
       const dependencyGraphBytes = existsSync(dependencyGraphPath) ? readFileSync(dependencyGraphPath) : null;

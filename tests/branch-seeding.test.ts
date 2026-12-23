@@ -284,9 +284,10 @@ export function useMul(): number {
       this: Database,
       fromBranch,
       toBranch,
+      metadataKeys,
     ) {
       clock.mockReturnValue(now + 3_000);
-      return copy.call(this, fromBranch, toBranch);
+      return copy.call(this, fromBranch, toBranch, metadataKeys);
     });
 
     const stats = await indexer.index();

@@ -169,9 +169,18 @@ export class Database {
     this.inner.addChunksToBranchBatch(branch, chunkIds);
   }
 
-  copyBranchCatalog(fromBranch: string, toBranch: string): { chunks: number; symbols: number } {
+  /**
+   * Copies a branch's rows, and `metadataKeys` as [source, target] pairs, in one
+   * transaction. It runs on a worker thread with its own connection: in a large
+   * store it takes a minute or more. Not possible inside a write transaction.
+   */
+  async copyBranchCatalog(
+    fromBranch: string,
+    toBranch: string,
+    metadataKeys: ReadonlyArray<readonly [string, string]> = [],
+  ): Promise<{ chunks: number; symbols: number }> {
     this.throwIfClosed();
-    const [chunks = 0, symbols = 0] = this.inner.copyBranchCatalog(fromBranch, toBranch);
+    const [chunks = 0, symbols = 0] = await this.inner.copyBranchCatalog(fromBranch, toBranch, metadataKeys.flat());
     return { chunks, symbols };
   }
 

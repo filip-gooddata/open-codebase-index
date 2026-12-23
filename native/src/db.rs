@@ -1231,6 +1231,7 @@ pub fn copy_branch_catalog(
     conn: &mut Connection,
     from_branch: &str,
     to_branch: &str,
+    metadata_keys: &[(String, String)],
 ) -> DbResult<(usize, usize)> {
     if from_branch == to_branch {
         return Ok((0, 0));
@@ -1248,8 +1249,32 @@ pub fn copy_branch_catalog(
             params![from_branch, to_branch],
         )?;
         copy_branch_call_edge_targets(conn, from_branch, to_branch)?;
+        for (from_key, to_key) in metadata_keys {
+            conn.execute(
+                "INSERT OR REPLACE INTO metadata (key, value) \
+                 SELECT ?2, value FROM metadata WHERE key = ?1",
+                params![from_key, to_key],
+            )?;
+        }
         Ok((chunks, symbols))
     })
+}
+
+/// Runs `copy_branch_catalog` on a connection of its own, so a slow copy does not hold the one
+/// other callers use. The rows are visible to readers before this returns, because the commit
+/// may still checkpoint a large WAL.
+pub fn copy_branch_catalog_in_file(
+    db_path: &Path,
+    from_branch: &str,
+    to_branch: &str,
+    metadata_keys: &[(String, String)],
+) -> DbResult<(usize, usize)> {
+    let mut conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys = ON;")?;
+    copy_branch_catalog(&mut conn, from_branch, to_branch, metadata_keys)
 }
 
 /// Remove all chunks from a branch (for re-indexing)
@@ -3628,7 +3653,7 @@ mod tests {
         )
         .unwrap();
 
-        copy_branch_catalog(&mut conn, "feature", "seeded").unwrap();
+        copy_branch_catalog(&mut conn, "feature", "seeded", &[]).unwrap();
 
         assert_eq!(
             callee_target(&conn, "caller", "seeded").as_deref(),
@@ -3680,13 +3705,13 @@ mod tests {
             Some("target_a")
         );
 
-        copy_branch_catalog(&mut conn, "feature", "seeded").unwrap();
+        copy_branch_catalog(&mut conn, "feature", "seeded", &[]).unwrap();
         assert_eq!(
             callee_target(&conn, "caller", "seeded").as_deref(),
             Some("target_b")
         );
 
-        copy_branch_catalog(&mut conn, "feature", "retried").unwrap();
+        copy_branch_catalog(&mut conn, "feature", "retried", &[]).unwrap();
         clear_branch(&conn, "retried").unwrap();
         conn.execute("DELETE FROM branch_symbols WHERE branch = 'retried'", [])
             .unwrap();
@@ -3705,7 +3730,7 @@ mod tests {
             Some("target_b")
         );
 
-        copy_branch_catalog(&mut conn, "main", "retried").unwrap();
+        copy_branch_catalog(&mut conn, "main", "retried", &[]).unwrap();
         assert_eq!(
             callee_target(&conn, "caller", "retried").as_deref(),
             Some("target_a")
@@ -4260,7 +4285,7 @@ mod tests {
         .unwrap();
         assert_eq!(stale_rows(&conn), vec![pair("main", "edge")]);
 
-        copy_branch_catalog(&mut conn, "main", "seeded").unwrap();
+        copy_branch_catalog(&mut conn, "main", "seeded", &[]).unwrap();
         assert_eq!(
             stale_rows(&conn),
             vec![pair("main", "edge"), pair("seeded", "edge")]
@@ -4270,7 +4295,7 @@ mod tests {
             Some("target_a")
         );
 
-        copy_branch_catalog(&mut conn, "feature", "seeded").unwrap();
+        copy_branch_catalog(&mut conn, "feature", "seeded", &[]).unwrap();
         assert_eq!(stale_rows(&conn), vec![pair("main", "edge")]);
         assert_eq!(
             callee_target(&conn, "caller", "seeded").as_deref(),

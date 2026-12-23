@@ -215,7 +215,8 @@ export function loginUser(token: string): string {
   describe("a new worktree with no index of its own", () => {
     it("answers from the nearest branch while another process holds the writer lock, then from its own index", async () => {
       await holdLock();
-      start();
+      // The refresh outlasts its configured retries because a fallback answer promised it.
+      start(worktree, { autoIndexMaxRetries: 0 });
 
       const startedAt = Date.now();
       const { value, fallback } = await withRetrievalFallback(() => searchCodebase(worktree, HOST, "validateToken"));

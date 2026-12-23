@@ -345,6 +345,8 @@ class AutoIndexCoordinator {
   private readinessScan: Promise<SearchReadiness> | null = null;
   private nextReadinessScan: Promise<SearchReadiness> | null = null;
   private readonly readinessScanControllers = new Set<AbortController>();
+  private contentionRetryUntil = 0;
+  private failedOnContention = false;
   private stopped = false;
 
   constructor(registration: AutoIndexRegistration) {
@@ -585,6 +587,18 @@ class AutoIndexCoordinator {
 
   getFallbackAfterMs(): number {
     return this.registration.config.indexing.fallbackAfterMs;
+  }
+
+  /**
+   * A fallback answer tells its caller that the refresh goes on. Another
+   * session's refresh can hold the lock for minutes, so retries then last as
+   * long as a waiting call would have, and one that gave up starts again.
+   */
+  keepRefreshingThroughContention(): void {
+    this.contentionRetryUntil = Date.now() + this.getWaitMs();
+    if (this.status.state === "failed" && this.failedOnContention) {
+      this.setState("idle", { errorAt: undefined, lastError: undefined });
+    }
   }
 
   /**
@@ -836,10 +850,12 @@ class AutoIndexCoordinator {
           return { outcome: "stopped" };
         }
 
-        if (isTransientIndexLockContention(error) && retryAttempt < maxRetries) {
+        const contended = isTransientIndexLockContention(error);
+        const retryUntil = request.source === "manual" ? 0 : this.contentionRetryUntil;
+        if (contended && (retryAttempt < maxRetries || Date.now() < retryUntil)) {
           retryAttempt += 1;
           const delayMs = Math.min(
-            this.registration.config.indexing.autoIndexRetryDelayMs * (2 ** (retryAttempt - 1)),
+            this.registration.config.indexing.autoIndexRetryDelayMs * (2 ** Math.min(20, retryAttempt - 1)),
             MAX_RETRY_DELAY_MS,
           );
           const nextRetryAt = new Date(Date.now() + delayMs).toISOString();
@@ -865,6 +881,7 @@ class AutoIndexCoordinator {
         }
 
         const errorAt = now();
+        this.failedOnContention = contended;
         this.setState("failed", {
           completedAt: errorAt,
           errorAt,
@@ -1147,7 +1164,10 @@ export function startAutoIndexForBackgroundWorker(
   source: "startup" | "retrieval" = "startup",
   allowDisabledAutoIndex = false,
 ): Promise<CoordinatedIndexResult> | null {
-  return getCoordinator(projectRoot, host)?.start(source, allowDisabledAutoIndex) ?? null;
+  const coordinator = getCoordinator(projectRoot, host);
+  // Another session asks for this one's refresh the same way, and may be serving a fallback meanwhile.
+  if (source === "retrieval") coordinator?.keepRefreshingThroughContention();
+  return coordinator?.start(source, allowDisabledAutoIndex) ?? null;
 }
 
 export function requestBackgroundIndex(
@@ -1225,6 +1245,7 @@ async function answerAfterShortWait(
 ): Promise<ShortWaitResult> {
   const deadline = Date.now() + coordinator.getFallbackAfterMs();
   const signature = readBranchPublicationSignature(coordinator.getIndexer());
+  coordinator.keepRefreshingThroughContention();
   const settle = (readiness: SearchReadiness | undefined): AutoIndexRetrievalResult | undefined => {
     if (readiness?.searchable) return { ready: true };
     return readiness?.blocked ? unavailableSnapshotResult(readiness) : undefined;

@@ -170,6 +170,8 @@ Do not repeat context calls or broad reads when existing evidence already answer
 
 ## Core retrieval tools
 
+While this checkout's index is being refreshed, retrieval, call-graph and community tools can answer from another complete catalog in the store. The text then starts with `INDEX WARNING: Incomplete answer from ...`, and structured results gain an optional `indexFallback` object: `incomplete`, `notice`, `source` (`own` or `donor`), `branch`, `commit`, `refresh` (`running` or `failed`), `droppedFiles` (at most five) and `droppedFileCount`. Do not read an empty or short answer with this warning as proof of absence. `pr_impact` never answers this way. See [Answers while the index refreshes](configuration.md#answers-while-the-index-refreshes).
+
 Keyword retrieval recognizes identifier word boundaries: for example, `response` and `payload` can match `readResponsePayload`, while the complete identifier remains searchable. Lexical definition fallback also recognizes camelCase and snake_case name components. Older keyword snapshots need the ordinary refresh described under `index_status` before they gain these matches.
 
 Identifier-word expansion applies to indexed code, not query terms: a whole camelCase query does not match an unrelated identifier merely because they share one component.

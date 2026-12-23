@@ -1,0 +1,37 @@
+.claude-plugin/marketplace.json
+  s_039f1ba1c497f2::t_6c5890883436ce 13
+.claude-plugin/plugin.json
+  s_039f1ba1c497f2::t_18e3a8355dac36 3,37,43
+.codex-plugin/plugin.json
+  s_039f1ba1c497f2::t_f0b4b693a201d8 3
+.mcp.json
+  s_039f1ba1c497f2::t_9e1b0a1c4a2ac7 7,15
+CHANGELOG.md
+  s_039f1ba1c497f2::t_ac65f9b834b17c 10-13
+commands/index.md
+  s_039f1ba1c497f2::t_cbd8ae11e18e93 36
+commands/status.md
+  s_039f1ba1c497f2::t_b11181edc3d133 26
+package-lock.json
+  s_039f1ba1c497f2::t_27a9124f43d434 3,9
+package.json
+  s_039f1ba1c497f2::t_60f6d4e423a6d7 3
+tests/seed-distance.test.ts
+  s_039f1ba1c497f2::t_de1e86ea10666d 55-56
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "32c702ba0ed46c9e1a6487e6b7f1ea86763b55c2",
+  "prompts": {},
+  "sessions": {
+    "s_039f1ba1c497f2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2203230a-22ba-4498-9e86-7ab632b0496d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

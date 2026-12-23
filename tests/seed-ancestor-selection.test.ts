@@ -115,9 +115,10 @@ describe("seed ancestor selection across many indexed branches", () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
-  /** Registers `branch` as a complete index of `commit` by cloning main's catalog, metadata, and sidecars. */
+  /** Registers `branch` as a complete index of `commit` by reusing main's catalog, metadata, and sidecars. */
   function addIndexedBranch(database: Database, branch: string, commit: string): void {
-    database.copyBranchCatalog("main", branch);
+    database.addChunksToBranchBatch(branch, database.getBranchChunkIds("main"));
+    database.addSymbolsToBranchBatch(branch, database.getBranchSymbolIds("main"));
     for (const prefix of BRANCH_SEED_METADATA_PREFIXES) {
       const value = database.getMetadata(branchMetadataKey(prefix, "main"));
       if (value !== null) database.setMetadata(branchMetadataKey(prefix, branch), value);

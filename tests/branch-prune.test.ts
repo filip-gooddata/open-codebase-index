@@ -132,7 +132,7 @@ describe("Indexer.pruneBranchCatalogs", () => {
     const namespace = hashContent(branch).slice(0, 16);
     fs.writeFileSync(path.join(indexPath, `file-hashes.${namespace}.json`), "{}");
     fs.writeFileSync(path.join(indexPath, `file-dependencies.${namespace}.json`), "{}");
-    fs.writeFileSync(path.join(indexPath, `.failed-batches.${namespace}.json.${"a".repeat(40)}.tmp`), "");
+    fs.writeFileSync(path.join(indexPath, `failed-batches.${namespace}.json`), "");
   }
 
   function seedStore(): void {

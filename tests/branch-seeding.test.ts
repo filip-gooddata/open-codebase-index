@@ -499,6 +499,28 @@ module.exports = { useCjs };
     expect(snapshot).toEqual(scratch.snapshot);
   });
 
+  it("recovers when a run stops between the copied rows and their file hashes", async () => {
+    await indexMain();
+    checkoutFeature();
+    const controller = new AbortController();
+    const copy = Database.prototype.copyBranchCatalog;
+    vi.spyOn(Database.prototype, "copyBranchCatalog").mockImplementationOnce(async function (this: Database, ...args) {
+      const copied = await copy.apply(this, args);
+      controller.abort();
+      return copied;
+    });
+    const interrupted = createIndexer(repo);
+    await expect(interrupted.index(undefined, { signal: controller.signal })).rejects.toThrow();
+    expect((await databaseOf(interrupted)).getBranchChunkIds("feature")).not.toEqual([]);
+    expect(fs.existsSync(artifactPath(repo, "file-hashes.json", "feature"))).toBe(false);
+    await closeIndexer(interrupted);
+
+    const indexer = createIndexer(repo);
+    await indexer.index();
+    const snapshot = graphSnapshot(await databaseOf(indexer), "feature");
+    expect(snapshot).toEqual((await scratchSnapshot("feature")).snapshot);
+  });
+
   it("does not seed in structural mode", async () => {
     await indexMain();
     checkoutFeature();

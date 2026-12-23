@@ -113,6 +113,13 @@ describe("Database", () => {
       expect(db.getMetadata("hash.feature")).toBeNull();
     });
 
+    it("rejects a metadata key without its counterpart", async () => {
+      seedSource();
+      const unpaired = [["version.main"]] as unknown as Array<[string, string]>;
+      await expect(db.copyBranchCatalog("main", "feature", unpaired)).rejects.toThrow("must come in pairs");
+      expect(db.getBranchChunkIds("feature")).toEqual([]);
+    });
+
     it("leaves the connection usable while it copies, and refuses inside a transaction", async () => {
       seedSource();
       const copying = db.copyBranchCatalog("main", "feature");
@@ -140,6 +147,21 @@ describe("Database", () => {
         expect(reader.getMetadata("reader-visible")).toBe("yes");
         expect(() => reader.setMetadata("reader-write", "forbidden")).toThrow(/read.?only/i);
         expect(db.getMetadata("reader-write")).toBeNull();
+      } finally {
+        reader.close();
+      }
+    });
+
+    it("does not copy a branch catalog, although the copy opens the file itself", async () => {
+      db.addChunksToBranchBatch("main", ["chunk-a"]);
+      db.setMetadata("version.main", "3");
+      const reader = Database.openReadOnly(path.join(tempDir, "test.db"));
+
+      try {
+        await expect(reader.copyBranchCatalog("main", "feature", [["version.main", "version.feature"]]))
+          .rejects.toThrow(/read-only/);
+        expect(db.getBranchChunkIds("feature")).toEqual([]);
+        expect(db.getMetadata("version.feature")).toBeNull();
       } finally {
         reader.close();
       }

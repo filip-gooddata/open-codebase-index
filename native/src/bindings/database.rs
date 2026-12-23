@@ -491,7 +491,19 @@ impl Database {
         to_branch: String,
         metadata_keys: Vec<String>,
     ) -> Result<AsyncTask<CopyBranchCatalogTask>> {
+        let (pairs, []) = metadata_keys.as_chunks::<2>() else {
+            return Err(Error::from_reason("Metadata keys must come in pairs"));
+        };
         let db_path = self.with_conn(|conn| {
+            // The worker opens the file itself, so this handle's limits have to be checked here.
+            if conn
+                .is_readonly(rusqlite::MAIN_DB)
+                .map_err(|e| Error::from_reason(e.to_string()))?
+            {
+                return Err(Error::from_reason(
+                    "Cannot copy a branch catalog on a read-only connection",
+                ));
+            }
             if !conn.is_autocommit() {
                 return Err(Error::from_reason(
                     "Cannot copy a branch catalog while a transaction is active",
@@ -506,9 +518,9 @@ impl Database {
             db_path,
             from_branch,
             to_branch,
-            metadata_keys: metadata_keys
-                .chunks_exact(2)
-                .map(|pair| (pair[0].clone(), pair[1].clone()))
+            metadata_keys: pairs
+                .iter()
+                .map(|[from, to]| (from.clone(), to.clone()))
                 .collect(),
         }))
     }

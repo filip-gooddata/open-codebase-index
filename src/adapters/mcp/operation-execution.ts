@@ -10,8 +10,8 @@ import { isIndexLockContentionError } from "../../indexer/index-lock.js";
 import { IndexIntegrityError, UnsupportedIndexOperationError } from "../../indexer/errors.js";
 import { FORCE_REBUILD_DISABLED_CODE, FORCE_REBUILD_OVERRIDE_FLAG } from "../../tools/operations.js";
 import type { McpDiagnosticsSnapshot } from "./runtime-diagnostics.js";
+import { AutoIndexRetrievalUnavailableError } from "../../tools/retrieval-fallback.js";
 import {
-  AutoIndexRetrievalUnavailableError,
   getRuntimeConfigForProject,
 } from "../../tools/operation-runtime.js";
 import type { OperationControl } from "../../utils/operation-control.js";

@@ -59,6 +59,7 @@ export class FallbackView {
   private symbolIds: Set<string> | null = null;
   private symbolFiles: Map<string, string> | null = null;
   private hashingMs = 0;
+  private retracted = false;
 
   constructor(private readonly options: FallbackViewOptions) {
     this.catalog = options.catalog;
@@ -79,6 +80,7 @@ export class FallbackView {
     // The state is read before the content, so an edit in between is seen next time.
     const served = this.verifyFile(storedPath) && state !== null;
     this.verdicts.set(storedPath, served ? state : null);
+    if (known !== undefined && !served) this.retracted = true;
     return served;
   }
 
@@ -88,7 +90,21 @@ export class FallbackView {
     if (recordedFileHash(storedPath, hashBytes(bytes)) === this.options.recordedHashes.get(storedPath)) return true;
     this.verdicts.set(storedPath, null);
     this.dropped.add(storedPath);
+    this.retracted = true;
     return false;
+  }
+
+  /**
+   * Whether a file served since the last call has been left out after all, so
+   * that an answer built meanwhile may still name it. Rechecks every served file.
+   */
+  takeRetraction(): boolean {
+    for (const [storedPath, state] of this.verdicts) {
+      if (state !== null) this.servesFile(storedPath);
+    }
+    const { retracted } = this;
+    this.retracted = false;
+    return retracted;
   }
 
   servesChunk(chunkId: string): boolean {

@@ -22,6 +22,15 @@ export interface RetrievalSource {
 }
 
 const MAX_NAMED_DROPPED_FILES = 5;
+/** Times one answer is built while files it uses keep being edited. */
+const MAX_ANSWER_ATTEMPTS = 3;
+
+export class AutoIndexRetrievalUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AutoIndexRetrievalUnavailableError";
+  }
+}
 
 /**
  * One tool call. All its operations read from the source the first of them
@@ -47,6 +56,10 @@ class RetrievalScope {
     return this.sources.get(key);
   }
 
+  takeRetraction(): boolean {
+    return this.fallback?.reader.takeRetraction() ?? false;
+  }
+
   describe(): IndexFallback | undefined {
     return this.fallback && describeFallback(this.fallback);
   }
@@ -65,14 +78,23 @@ const activeScope = new AsyncLocalStorage<RetrievalScope>();
  * Runs one tool call that can tell its caller where the answer came from.
  * Retrieval falls back to another catalog only inside such a call: without a
  * way to show the notice it keeps waiting for a current index.
+ *
+ * `run` only reads. It runs again when a file it had already used was edited
+ * meanwhile, because its earlier steps may name that file.
  */
 export async function withRetrievalFallback<T>(run: () => T | Promise<T>): Promise<{ value: T; fallback?: IndexFallback }> {
   if (activeScope.getStore()) return { value: await run() };
   const scope = new RetrievalScope();
   try {
-    const value = await activeScope.run(scope, async () => run());
-    const fallback = scope.describe();
-    return fallback ? { value, fallback } : { value };
+    for (let attempt = 1; attempt <= MAX_ANSWER_ATTEMPTS; attempt += 1) {
+      const value = await activeScope.run(scope, async () => run());
+      if (scope.takeRetraction()) continue;
+      const fallback = scope.describe();
+      return fallback ? { value, fallback } : { value };
+    }
+    throw new AutoIndexRetrievalUnavailableError(
+      "Source files kept changing while the answer was read from an index that is not current. Retry when the edits have settled.",
+    );
   } finally {
     scope.close();
   }

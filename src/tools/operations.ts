@@ -50,8 +50,8 @@ import {
   runCoordinatedIndex,
 } from "../utils/auto-index.js";
 import { getConfigPath, loadEditableConfig, loadRuntimeConfig, saveConfig } from "./config-state.js";
+import { AutoIndexRetrievalUnavailableError } from "./retrieval-fallback.js";
 import {
-  AutoIndexRetrievalUnavailableError,
   ensureAutoIndexReadyForRetrieval,
   getActiveRetrievalIndexer,
   configCache,

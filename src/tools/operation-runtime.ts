@@ -14,7 +14,7 @@ import {
 } from "../utils/effectiveness-metrics.js";
 import { countContextTokens } from "./utils.js";
 import { loadRuntimeConfig } from "./config-state.js";
-import { getRetrievalScope, type RetrievalSource } from "./retrieval-fallback.js";
+import { AutoIndexRetrievalUnavailableError, getRetrievalScope, type RetrievalSource } from "./retrieval-fallback.js";
 import { throwIfOperationAborted } from "../utils/operation-control.js";
 
 export type IndexerCacheKey = `${HostMode}::${string}`;
@@ -196,13 +196,6 @@ export function refreshIndexerForDirectory(
     synchronizeBackgroundWorker: true,
   });
   return config;
-}
-
-export class AutoIndexRetrievalUnavailableError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "AutoIndexRetrievalUnavailableError";
-  }
 }
 
 /**

@@ -26,6 +26,7 @@ import {
 } from "../src/tools/operation-runtime.js";
 import {
   findSimilarCode,
+  getArchitectureContext,
   getCallGraphData,
   getCallGraphPath,
   getCodeCommunities,
@@ -362,17 +363,59 @@ export function loginUser(token: string): string {
         .toHaveProperty(["src/retired.ts"], hashContent(changed));
     });
 
-    it("drops a file edited between two steps of one answer", async () => {
+    it("rebuilds an answer whose earlier step used a file edited since", async () => {
       await holdLock();
       start();
+      let runs = 0;
       const { value, fallback } = await withRetrievalFallback(async () => {
+        runs += 1;
         const graph = await getCallGraphData(worktree, HOST, { name: "validateToken", direction: "callers" });
         write(worktree, "src/auth.ts", REPLACEMENT);
         return { graph, definitions: await implementationLookup(worktree, HOST, "validateToken", { exactSymbol: true }) };
       });
-      expect(value.graph.resolution.status).toBe("resolved");
+      expect(runs).toBe(2);
+      expect(value.graph.resolution.status).toBe("not_found");
       expect(value.definitions).toEqual([]);
       expect(fallback?.droppedFiles).toEqual(["src/auth.ts"]);
+    });
+
+    it("rebuilds an answer when a file it named is edited after the last read", async () => {
+      await holdLock();
+      start();
+      const { value } = await withRetrievalFallback(async () => {
+        const graph = await getCallGraphData(worktree, HOST, { name: "validateToken", direction: "callers" });
+        write(worktree, "src/auth.ts", REPLACEMENT);
+        return graph;
+      });
+      expect(value.resolution.status).toBe("not_found");
+    });
+
+    it("names no edited file in an architecture answer, as text or as data", async () => {
+      await holdLock();
+      start();
+      const visualize = Indexer.prototype.getVisualizationData;
+      vi.spyOn(Indexer.prototype, "getVisualizationData").mockImplementation(async function (this: Indexer, ...args) {
+        const data = await visualize.apply(this, args);
+        write(worktree, "src/auth.ts", REPLACEMENT);
+        return data;
+      });
+      const { value, fallback } = await withRetrievalFallback(() => getArchitectureContext(worktree, HOST, {}));
+      expect(fallback?.droppedFiles).toEqual(["src/auth.ts"]);
+      expect(JSON.stringify(value)).toContain("src/session.ts");
+      expect(JSON.stringify(value)).not.toMatch(/auth\.ts/);
+    });
+
+    it("gives up with a reason when files it uses change on every attempt", async () => {
+      await holdLock();
+      start();
+      const files = ["src/auth.ts", "src/session.ts", "src/login.ts"];
+      await expect(withRetrievalFallback(async () => {
+        const graph = await getCallGraphData(worktree, HOST, { name: "loginUser", direction: "callers" });
+        for (const file of files) await implementationLookup(worktree, HOST, path.basename(file, ".ts"), { exactSymbol: true });
+        await searchCodebase(worktree, HOST, "validateToken createSession loginUser");
+        write(worktree, files.shift()!, REPLACEMENT);
+        return graph;
+      })).rejects.toThrow(/kept changing/);
     });
 
     it("drops a file edited just before a search reads its source", async () => {

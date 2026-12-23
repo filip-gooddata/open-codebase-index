@@ -1479,6 +1479,8 @@ export interface FallbackReader {
   readonly indexer: Indexer;
   /** Project-relative (or knowledge-base) paths left out of answers so far. */
   droppedFiles(): string[];
+  /** Whether a file it served since the last call was edited, so an answer built meanwhile may still name it. */
+  takeRetraction(): boolean;
   close(): void;
 }
 
@@ -4853,6 +4855,7 @@ export class Indexer {
       catalog,
       indexer: reader,
       droppedFiles: () => view.droppedFiles,
+      takeRetraction: () => view.takeRetraction(),
       close: () => view.close(),
     };
   }

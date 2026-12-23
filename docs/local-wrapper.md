@@ -49,7 +49,9 @@ is none ([the plugin server](installation.md#server-for-the-claude-code-and-code
 `dist/cbi.js` or `dist/cli.js` from `$OCBI_HOME/pkg`. `install.sh` installs the package first and
 refuses to place these pieces next to a package without the repository config (gd.7) or
 `--allow-shared-rebuild` (gd.6). Pick a stable Node.js path: a per-shell path such as fnm's
-`fnm_multishells` disappears with the shell, and the installer never picks one itself.
+`fnm_multishells` disappears with the shell, and the installer never picks one itself. They start
+it through `$OCBI_HOME/ocbi-node`, which tries it first and falls back to another Node.js 22 or
+newer (fnm's default alias, Homebrew, `/usr/local`, `/usr/bin`, `PATH`) when it does not start.
 
 The rebuild does nothing in a repository without a repository config. Before indexing it also
 asks the package (`ocbi status`) which store the checkout uses, and skips it unless that is the

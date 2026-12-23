@@ -10,6 +10,7 @@ import { resolveProjectIndexPath } from "../config/paths.js";
 import { REPOSITORY_CONFIG_DIRNAME, resolveMatchedRepositoryRoute } from "../config/repository-route.js";
 import { parseConfig } from "../config/schema.js";
 import { getKnownVectorIntegrityFailure } from "../indexer/vector-publication.js";
+import { stableNodePath } from "../utils/node-path.js";
 import { resolveDefaultProjectRoot } from "./index.js";
 
 /** The variables git's `local_repo_env` lists: each pins a git command to one repository view. */
@@ -448,7 +449,7 @@ function defaultSpawnWorker(entryScript: string, env: HookEnv) {
   return (options: RefreshWorkerOptions, paths: CheckoutStatePaths): number => {
     const logFd = fs.openSync(paths.log, "a");
     try {
-      const child = spawn(process.execPath, [entryScript, ...workerArgs(options)], {
+      const child = spawn(stableNodePath(), [entryScript, ...workerArgs(options)], {
         cwd: options.checkoutRoot,
         detached: true,
         env: scrubGitRepositoryEnv(env),
@@ -575,7 +576,7 @@ function defaultRunPass(entryScript: string, env: HookEnv) {
     const logFd = fs.openSync(paths.log, "a");
     let status: number | null;
     try {
-      status = spawnSync(process.execPath, [entryScript, "index", "--project", options.checkoutRoot, "--host", options.host], {
+      status = spawnSync(stableNodePath(), [entryScript, "index", "--project", options.checkoutRoot, "--host", options.host], {
         cwd: options.checkoutRoot,
         env: env as NodeJS.ProcessEnv,
         stdio: ["ignore", logFd, logFd],
@@ -598,7 +599,7 @@ function readFrom(filePath: string, offset: number): string {
 
 function defaultCountPrunable(entryScript: string, env: HookEnv) {
   return (options: RefreshWorkerOptions): number | null => {
-    const result = spawnSync(process.execPath, [entryScript, "prune", "--json", "--project", options.checkoutRoot, "--host", options.host], {
+    const result = spawnSync(stableNodePath(), [entryScript, "prune", "--json", "--project", options.checkoutRoot, "--host", options.host], {
       cwd: options.checkoutRoot,
       env: env as NodeJS.ProcessEnv,
       encoding: "utf-8",
@@ -670,7 +671,7 @@ function defaultReadKnownBroken(options: RefreshWorkerOptions): BrokenVectorInde
 
 function repairCommand(options: RefreshWorkerOptions, entryScript: string): string {
   // The worker's own node and script: the CLI may not be on PATH (a private install, say).
-  return [process.execPath, entryScript, "repair", "--host", options.host, "--project", options.checkoutRoot].map(shellQuote).join(" ");
+  return [stableNodePath(), entryScript, "repair", "--host", options.host, "--project", options.checkoutRoot].map(shellQuote).join(" ");
 }
 
 function describeBroken(broken: BrokenVectorIndex): string {
@@ -758,7 +759,7 @@ async function runCompatibilityCheck(
   const rebuild = deps.findExecutable("ocbi-rebuild");
   const command = rebuild
     ? [rebuild, options.checkoutRoot].map(shellQuote).join(" ")
-    : [process.execPath, entryScript, "index", "--force", "--host", options.host, "--project", options.checkoutRoot].map(shellQuote).join(" ");
+    : [stableNodePath(), entryScript, "index", "--force", "--host", options.host, "--project", options.checkoutRoot].map(shellQuote).join(" ");
   appendHookLog(paths.log, `== compatibility check: incompatible: ${reason}; rebuild with: ${command}`);
   const message = `${reason}. A full rebuild re-embeds every file with the configured model.`;
   runNotifier(options, paths, deps, `Rebuild needed: ${repositoryName(options.commonDir)}`,
@@ -818,7 +819,7 @@ function runStaleCheck(
   const parsedThreshold = Number.parseInt(env.OCBI_STALE_THRESHOLD ?? "", 10);
   const threshold = Number.isInteger(parsedThreshold) && parsedThreshold > 0 ? parsedThreshold : DEFAULT_STALE_THRESHOLD;
   // The worker's own node and script: the CLI may not be on PATH (a private install, say).
-  const command = [process.execPath, entryScript, "prune", "--apply", "--host", options.host, "--project", options.checkoutRoot].map(shellQuote).join(" ");
+  const command = [stableNodePath(), entryScript, "prune", "--apply", "--host", options.host, "--project", options.checkoutRoot].map(shellQuote).join(" ");
   appendHookLog(paths.log, `== stale check: ${count} catalogs of deleted branches or worktrees${count > 0 ? `; remove them with: ${command}` : ""}`);
   if (count >= threshold) {
     runNotifier(options, paths, deps, `Worth a cleanup: ${repositoryName(options.commonDir)}`,

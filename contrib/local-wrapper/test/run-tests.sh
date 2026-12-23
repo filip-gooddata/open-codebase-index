@@ -53,7 +53,7 @@ export OCBI_NODE="$NODE"
 scripts=("$here/install.sh"
   "$here/rebuild/ocbi-rebuild.sh" "$here/rebuild/ocbi-rebuild" "$here/rebuild/ocbi-check.sh"
   "$here/rebuild/ocbi-schedule" "$here/notify/ocbi-notify.sh"
-  "$here/notify/notifier/build.sh" "$here/mcp/ocbi-mcp" "$here/test/run-tests.sh")
+  "$here/notify/notifier/build.sh" "$here/mcp/ocbi-mcp" "$here/node/ocbi-node" "$here/test/run-tests.sh")
 for s in "${scripts[@]}"; do
   check "bash -n ${s#"$here"/}" bash -n "$s"
 done
@@ -111,7 +111,7 @@ printf '#!/bin/sh\n' >"$H/ocbi-mcp.sh"
 printf '# mine\n' >"$H/projects.conf"
 out="$(bash "$here/install.sh" "${install_args[@]}" 2>&1)"
 expect_eq "install exits 0" 0 "$?"
-for f in ocbi-rebuild.sh ocbi-check.sh ocbi-notify.sh; do
+for f in ocbi-node ocbi-rebuild.sh ocbi-check.sh ocbi-notify.sh; do
   check "installed executable $f" test -x "$H/$f"
 done
 check "installed ocbi-rebuild and ocbi-schedule into the bin dir" test -x "$HOME/.local/bin/ocbi-rebuild" -a -x "$HOME/.local/bin/ocbi-schedule"
@@ -157,7 +157,19 @@ expect_match "install skips the mcp piece for a package without plugin version c
 expect_eq "a skipped mcp piece leaves the existing executable alone" "mine" "$("$BO/bin/ocbi-mcp")"
 printf '// checkouts.primary.path OCBI_PLUGIN_VERSION\nconsole.log(process.argv.slice(2).join(" "));\n' >"$BD/cli.js"
 bash "$BO/local-wrapper/install.sh" --pieces mcp --home "$BO/home" --bin-dir "$BO/bin" >/dev/null 2>&1
-check "ocbi-mcp runs the package with the chosen node" grep -qF "exec \"$NODE\" \"$BD/cli.js\" \"\$@\"" "$BO/bin/ocbi-mcp"
+expect_eq "ocbi-node prefers the chosen node" "$NODE" "$("$BO/home/ocbi-node" --print-node)"
+# A node that exists but cannot start, as in the middle of an upgrade, is passed over.
+FN2="$T/node-fallback"
+mkdir -p "$FN2/home/.local/share/fnm/aliases/default/bin" "$FN2/bin"
+printf '#!/bin/sh\nexit 134\n' >"$FN2/broken" && chmod 755 "$FN2/broken"
+ln -s "$NODE" "$FN2/home/.local/share/fnm/aliases/default/bin/node"
+sed "s|\"$NODE\"|\"$FN2/broken\"|" "$BO/home/ocbi-node" >"$FN2/ocbi-node" && chmod 755 "$FN2/ocbi-node"
+expect_eq "ocbi-node falls back when the chosen node cannot start" "$FN2/home/.local/share/fnm/aliases/default/bin/node" "$(HOME="$FN2/home" "$FN2/ocbi-node" --print-node)"
+expect_eq "ocbi-node keeps stdin, arguments and the exit status" "in|a b|7" "$(printf in | HOME="$FN2/home" "$FN2/ocbi-node" -e 'process.stdout.write(require("fs").readFileSync(0) + "|" + process.argv[1] + "|"); process.exitCode = 7' "a b"; echo $?)"
+sed -e "s|^for node in .*|for node in \"$FN2/broken\" \\\\|" -e 's|^  /usr/local/bin/node .*; do|  /nonexistent/node; do|' "$BO/home/ocbi-node" >"$FN2/none"
+sh "$FN2/none" --version >/dev/null 2>"$FN2/err"
+expect_eq "ocbi-node fails with 127 when no node works" 127 "$?"
+expect_match "ocbi-node says what to do" "no working Node.js >= 22" "$(cat "$FN2/err")"
 expect_eq "ocbi-mcp passes its arguments to the package's cli.js" "--host claude" "$(env PATH=/usr/bin:/bin "$BO/bin/ocbi-mcp" --host claude)"
 idle_parent="$BO/work trees [1]"
 git init -q "$idle_parent/primary" || exit 1

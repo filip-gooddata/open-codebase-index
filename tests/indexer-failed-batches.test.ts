@@ -333,6 +333,20 @@ describe("indexer failed batch recovery", () => {
     expect(recoveredStatus.failedBatchesPath).toBeUndefined();
   });
 
+  it("removes temporary failed-batch files of killed runs on the next run", async () => {
+    const indexer = createIndexer();
+    await indexer.index();
+    const indexPath = path.join(tempDir, ".opencode", "index");
+    const abandoned = path.join(indexPath, `.failed-batches.0123456789abcdef.json.${"a".repeat(40)}.tmp`);
+    const unrelated = path.join(indexPath, ".failed-batches.json.notes.tmp");
+    fs.writeFileSync(abandoned, "");
+    fs.writeFileSync(unrelated, "");
+
+    await indexer.index();
+    expect(fs.existsSync(abandoned)).toBe(false);
+    expect(fs.existsSync(unrelated)).toBe(true);
+  });
+
   it("forwards provider failures while preparing a missing branch index", async () => {
     const indexer = createIndexer();
     const onProviderError = vi.fn();

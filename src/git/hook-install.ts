@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { getRepositoryConfigPath } from "../config/repository-route.js";
+import { stableNodePath } from "../utils/node-path.js";
 import { getPostCheckoutStateDir, scrubGitRepositoryEnv } from "./post-checkout-hook.js";
 
 /** Friendly name of the config-based hook: `hook.ocbi-post-checkout.{command,event}`. */
@@ -160,12 +161,13 @@ export function splitHookCommand(command: string): string[] {
 }
 
 /**
- * The node binary the hook command names: the running binary's real path. Shell-session links
+ * The node binary the hook command names: the running binary's real path, or for Homebrew the
+ * link that follows upgrades. Shell-session links
  * (version-manager shims, per-shell directories) can vanish; a real path stays until that node
  * version is removed, and status reports the command as stale then. `--node` overrides it.
  */
 export function resolveHookNodePath(execPath: string = process.execPath): string {
-  return realpathOrResolve(execPath);
+  return stableNodePath(realpathOrResolve(execPath));
 }
 
 export function managedHookScript(spec: HookCommandSpec): string {

@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { stableNodePath } from "../../utils/node-path.js";
 import { RpcLines } from "./rpc-lines.js";
 
 const MAX_MESSAGE_BYTES = 8 * 1024 * 1024;
@@ -126,7 +127,7 @@ export async function runIdleSupervisor(workerUrl: URL, args: string[], idleMs: 
     if (generation || closing || !initialize) return;
     log(initialized ? "resuming" : "starting");
     busy = true;
-    const child = spawn(process.execPath, [...process.execArgv, fileURLToPath(workerUrl), ...args], {
+    const child = spawn(stableNodePath(), [...process.execArgv, fileURLToPath(workerUrl), ...args], {
       cwd: process.cwd(), env: process.env, stdio: ["pipe", "pipe", "inherit", "ipc"],
     });
     const current: Generation = {

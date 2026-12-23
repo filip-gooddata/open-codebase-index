@@ -6,6 +6,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -24,6 +25,8 @@ const REFRESH_REQUEST_FILE_NAME = "refresh-request.json";
 const HEARTBEAT_INTERVAL_MS = 5_000;
 const STALE_LEASE_MS = 30_000;
 const RETRY_DELAY_MS = 5_000;
+const ABANDONED_LEASE_AGE_MS = 24 * 60 * 60 * 1000;
+const ABANDONED_LEASE_PATTERN = /^background-worker\.[0-9a-f]+\.lease\.(?:release|candidate|stale)\.(\d+)\.[0-9a-f-]{36}$/;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 type OwnerLiveness = "alive" | "dead" | "unknown";
@@ -339,6 +342,25 @@ function consumeRefreshRequest(leasePath: string): BackgroundWorkerRefreshReques
   }
 }
 
+/**
+ * Removes the renamed lease directories of processes killed before they could delete them. Such a
+ * directory normally exists for milliseconds, so one that is a day old and whose PID, part of its
+ * name, no longer runs has no user left. Best effort: it never fails the caller.
+ */
+function removeAbandonedLeaseDirectories(indexPath: string): void {
+  try {
+    for (const name of readdirSync(indexPath)) {
+      const pid = Number(ABANDONED_LEASE_PATTERN.exec(name)?.[1]);
+      if (!pid || ownerLiveness({ hostname: os.hostname(), pid }) !== "dead") continue;
+      const directory = path.join(indexPath, name);
+      if (Date.now() - lstatSync(directory).mtimeMs < ABANDONED_LEASE_AGE_MS) continue;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  } catch {
+    // Another process may be sweeping too; the next lease tries again.
+  }
+}
+
 function publishLease(leasePath: string, owner: BackgroundWorkerLeaseOwner): boolean {
   const candidatePath = `${leasePath}.candidate.${process.pid}.${owner.token}`;
   try {
@@ -539,6 +561,7 @@ function acquireLease(identity: BackgroundWorkerIdentity): BackgroundWorkerLease
       token: randomUUID(),
     };
     if (publishLease(leasePath, owner)) {
+      removeAbandonedLeaseDirectories(canonicalIndexPath);
       return { leasePath, owner };
     }
 

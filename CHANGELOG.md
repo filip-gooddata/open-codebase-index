@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The local health monitor no longer sends "OCBI monitor stopped checking" when the machine sleeps during a check. It retries a timed-out process listing once, and alerts only when three runs close together time out.
+- The `ocbi-mcp` launcher, the rebuild, the scheduled check and the monitor keep working when the chosen Node.js exists but cannot start, as in the middle of a Homebrew upgrade. A new `ocbi-node` script tries it first and falls back to another Node.js 22 or newer.
+- A sleeping MCP engine can wake after a Homebrew upgrade removed the Node.js version its session started with. Printed prune, repair and rebuild commands, and hooks installed without `--node`, also use the path that follows upgrades.
+- Index directories no longer collect lease folders and empty `.failed-batches` files of processes killed at the wrong moment. The next worker or index run removes them once their owner is gone.
 
 ## [0.38.2-gd.18] - 2026-12-17
 

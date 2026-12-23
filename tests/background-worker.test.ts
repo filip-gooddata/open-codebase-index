@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -98,6 +99,30 @@ describe("background worker lease", () => {
   afterEach(async () => {
     await resetBackgroundWorkersForTests();
     rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it("removes old lease directories left by dead processes and keeps the rest", () => {
+    const first = tryAcquireBackgroundWorkerLease(projectRoot, config(), "codex");
+    if (!first) throw new Error("Expected the first lease acquisition to succeed");
+    expect(first.release()).toBe(true);
+    const deadPid = spawnSync(process.execPath, ["-e", "process.exit(0)"]).pid;
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    const leave = (kind: string, pid: number, old: boolean): string => {
+      const directory = `${first.leasePath}.${kind}.${pid}.${randomUUID()}`;
+      mkdirSync(directory);
+      writeFileSync(path.join(directory, "owner.json"), "{}", "utf-8");
+      if (old) utimesSync(directory, twoDaysAgo, twoDaysAgo);
+      return directory;
+    };
+    const abandoned = ["release", "candidate", "stale"].map((kind) => leave(kind, deadPid, true));
+    const kept = [leave("release", process.pid, true), leave("release", deadPid, false)];
+
+    const second = tryAcquireBackgroundWorkerLease(projectRoot, config(), "codex");
+    expect(second).not.toBeNull();
+    expect(abandoned.filter((directory) => existsSync(directory))).toEqual([]);
+    expect(kept.every((directory) => existsSync(directory))).toBe(true);
+    expect(existsSync(second!.leasePath)).toBe(true);
+    expect(second!.release()).toBe(true);
   });
 
   it("uses one deterministic lease path for a project and a distinct path for another root", () => {

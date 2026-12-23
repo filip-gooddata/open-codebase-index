@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 const CURRENT_FAILED_BATCH_VERSION = 1;
+const ABANDONED_FILE_PATTERN = /^\.failed-batches(?:\.[a-f0-9]{16})?\.json\.[a-f0-9]{40}\.tmp$/;
 const DEFAULT_MALFORMED_LINE_ACTION = "skip" as const;
 
 export type MalformedLineAction = "skip" | "fail";
@@ -273,6 +274,16 @@ function stripLeadingBomAndWhitespace(value: string): string {
     result = result.slice(1);
   }
   return result;
+}
+
+/**
+ * Removes temporary files of runs killed before they could commit or clean up. Call it only with
+ * the index mutation lease held and before creating a writer: every writer runs under that lease.
+ */
+export function removeAbandonedFailedBatchFiles(indexPath: string): void {
+  for (const name of fs.readdirSync(indexPath)) {
+    if (ABANDONED_FILE_PATTERN.test(name)) fs.rmSync(path.join(indexPath, name), { force: true });
+  }
 }
 
 function createTemporaryPath(targetPath: string): string {

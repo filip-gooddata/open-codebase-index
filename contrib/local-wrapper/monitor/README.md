@@ -119,8 +119,9 @@ LABEL=local.ocbi.monitor
 NODE="$(command -v node)"
 mkdir -p "$OCBI_HOME/monitor" "$HOME/.config/ocbi"
 install -m 0755 contrib/local-wrapper/monitor/ocbi-monitor.mjs "$OCBI_HOME/ocbi-monitor.mjs"
+sed -e "s|@NODE@|$NODE|g" contrib/local-wrapper/node/ocbi-node > "$OCBI_HOME/ocbi-node" && chmod 755 "$OCBI_HOME/ocbi-node"
 cp contrib/local-wrapper/monitor/monitor-config.example.json "$HOME/.config/ocbi/monitor.json"   # then edit it
-sed -e "s|@LABEL@|$LABEL|g" -e "s|@NODE@|$NODE|g" -e "s|@MONITOR@|$OCBI_HOME/ocbi-monitor.mjs|g" \
+sed -e "s|@LABEL@|$LABEL|g" -e "s|@NODE@|$OCBI_HOME/ocbi-node|g" -e "s|@MONITOR@|$OCBI_HOME/ocbi-monitor.mjs|g" \
   -e "s|@CONFIG@|$HOME/.config/ocbi/monitor.json|g" -e "s|@STATE_DIR@|$OCBI_HOME/monitor|g" \
   -e "s|@PATH@|/usr/bin:/bin:/usr/sbin:/sbin|g" \
   contrib/local-wrapper/monitor/monitor.plist.template > "$HOME/Library/LaunchAgents/$LABEL.plist"
@@ -130,7 +131,8 @@ launchctl print "gui/$(id -u)/$LABEL" | grep -E 'state|last exit'
 ```
 
 Pick a `NODE` path that survives upgrades (a Homebrew `bin/node` rather than a version-manager
-shell path). The job's `PATH` only has to reach `osascript` and `open` for `ocbi-notify.sh`.
+shell path). The job runs it through `ocbi-node`, which falls back to another Node.js 22 or newer
+when that one does not start, as can happen in the middle of an upgrade. The job's `PATH` only has to reach `osascript` and `open` for `ocbi-notify.sh`.
 
 Remove it with `launchctl bootout "gui/$(id -u)/$LABEL"`, then delete the plist,
 `$OCBI_HOME/ocbi-monitor.mjs` and `$OCBI_HOME/monitor`.

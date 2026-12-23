@@ -21,7 +21,7 @@ set -u
 if [ -z "${OCBI_HOME:-}" ]; then
   OCBI_HOME="$(cd "$(dirname "$0")" && pwd)" || exit 1
 fi
-NODE="${OCBI_NODE:-@NODE@}"
+NODE="${OCBI_NODE:-@OCBI_HOME@/ocbi-node}"
 CBI_JS="$OCBI_HOME/pkg/node_modules/open-codebase-index/dist/cbi.js"
 HOST="${OCBI_HOST:-claude}"
 REBUILD_CMD="${OCBI_REBUILD_CMD:-@BIN_DIR@/ocbi-rebuild}"

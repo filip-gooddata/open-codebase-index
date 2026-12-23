@@ -20,7 +20,8 @@
 #   --label LABEL        launchd label of the rebuild job (default:
 #                        io.github.open-codebase-index.rebuild); the daily check's label is LABEL
 #                        with .rebuild replaced by .check (else LABEL.check)
-#   --node PATH          Node.js >= 22 the mcp and rebuild run (default: $OCBI_NODE, else
+#   --node PATH          Node.js >= 22 the mcp and rebuild prefer; ocbi-node in OCBI_HOME falls
+#                        back to another one when it does not start (default: $OCBI_NODE, else
 #                        the first node >= 22 of the fnm default alias, Homebrew, /usr/local,
 #                        /usr/bin and PATH; a per-shell fnm path is never chosen, it goes away)
 #   --package SPEC       npm spec for the pkg piece: a release tarball URL, a local .tgz, or a
@@ -317,7 +318,13 @@ install_selected() {
   install_pieces
 }
 
+install_node() {
+  say "node -> $home"
+  place 755 "$here/node/ocbi-node" "$home/ocbi-node" render
+}
+
 install_pieces() {
+  if has_piece mcp || has_piece rebuild; then install_node; fi
   has_piece mcp && install_mcp
   has_piece rebuild && install_rebuild
   has_piece notify && install_notify

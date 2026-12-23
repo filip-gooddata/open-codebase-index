@@ -122,6 +122,7 @@ import {
 } from "./embedding-batches.js";
 import {
   createFailedBatchWriter,
+  removeAbandonedFailedBatchFiles,
   readFailedBatchRecords,
   writeFailedBatchRecords,
   type FailedBatchRecordInput,
@@ -1815,6 +1816,7 @@ export class Indexer {
     let callbackError: unknown;
     let callbackFailed = false;
     try {
+      removeAbandonedFailedBatchFiles(this.indexPath);
       result = await callback(lease.recoveries.map(({ owner }) => owner));
       throwIfOperationAborted(signal);
     } catch (error) {

@@ -1,0 +1,71 @@
+ARCHITECTURE.md
+  s_da3ae1adb2f289::t_ac258948098daa 198
+CHANGELOG.md
+  s_da3ae1adb2f289::t_a47cfe9d7e681f 16
+docs/installation.md
+  s_da3ae1adb2f289::t_02b77131720d4d 296-298
+docs/local-wrapper.md
+  s_da3ae1adb2f289::t_459bd3f39c727e 239-240
+native/src/bindings/catalog_rewrite.rs
+  s_da3ae1adb2f289::t_6210304521b2b7 1-125
+native/src/bindings/compact.rs
+  s_da3ae1adb2f289::t_a779d6e67e3613 14
+native/src/bindings/mod.rs
+  s_da3ae1adb2f289::t_3c71c7127a59f0 1
+native/src/db/branch_prune.rs
+  s_da3ae1adb2f289::t_311e704fd3ef7f 43-47
+native/src/db/compact.rs
+  s_da3ae1adb2f289::t_321f0435b151cf 26-30,42-44,143-159,165,172,302-308,310-314,316-359,369-379,396,425
+native/src/db/compact/catalog_rewrite.rs
+  s_da3ae1adb2f289::t_76d191cf58b0a3 1-404
+native/src/db/compact/catalog_rewrite_tests.rs
+  s_da3ae1adb2f289::t_f36d0e5f02ec6e 1-288
+native/src/db/compact_tests.rs
+  s_da3ae1adb2f289::t_b16d7401a32695 12,53,73,88,123
+native/src/lib.rs
+  s_da3ae1adb2f289::t_95a0cd4deadd0f 21
+src/adapters/cbi.ts
+  s_da3ae1adb2f289::t_fbf6e5cec240b9 15,428
+src/indexer/branch-prune.ts
+  s_da3ae1adb2f289::t_de18f3b420946b 2,7,9,12,84-89,269-287,299,311-312,320,332-335,344,367-378,381-382,384,386,388,393,406,409,421-503,505-509,542-545
+src/indexer/index.ts
+  s_da3ae1adb2f289::t_55fdf7be66fbf1 64,2359,2430,2441,2456,2458
+src/indexer/store-rewrite/catalog-rewrite.ts
+  s_da3ae1adb2f289::t_bc43384d6067fd 1-42
+src/indexer/store-rewrite/compact.ts
+  s_da3ae1adb2f289::t_1b03c888e68b18 1,6-7,42,86,110
+src/indexer/store-rewrite/disk-space.ts
+  s_da3ae1adb2f289::t_64e4619e814db0 1-45
+src/native/catalog-rewrite.ts
+  s_da3ae1adb2f289::t_cee994c80fd6e6 1-51
+src/native/index.ts
+  s_da3ae1adb2f289::t_b9737e42912e03 10,64
+src/native/types.ts
+  s_da3ae1adb2f289::t_6db19250865c9a 315-320
+src/tools/operations.ts
+  s_da3ae1adb2f289::t_209b229bce7ef8 39
+tests/branch-prune.test.ts
+  s_da3ae1adb2f289::t_76c8b00ae4350b 16-19,757,759-763,852-998
+tests/cbi-cli.test.ts
+  s_da3ae1adb2f289::t_1fcf7184b8704c 4
+tests/helpers/rowid-layout.ts
+  s_da3ae1adb2f289::t_7d67e80ea09b2d 1-30
+tests/store-compact.test.ts
+  s_da3ae1adb2f289::t_8a8306cd6c07e4 9,13,70
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ed144223976b688bcebdd217541c7fc1b28ad668",
+  "prompts": {},
+  "sessions": {
+    "s_da3ae1adb2f289": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05ea3673-f322-46b5-9bb0-15c233ace1b5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

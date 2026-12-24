@@ -103,7 +103,8 @@ expect_eq "install on Linux refuses a systemd dir with a character it cannot ren
 OCBI_UNAME=Linux XDG_CONFIG_HOME="$T/x@cfg" bash "$here/install.sh" --dry-run --pieces mcp "${install_args[@]}" >/dev/null 2>&1
 expect_eq "install on Linux ignores the systemd dir without the rebuild piece" 0 "$?"
 out="$(bash "$here/install.sh" --dry-run --package ./x.tgz "${install_args[@]}" 2>&1)"
-expect_match "dry run prints the npm install of --package" "would run: npm install --prefix $H/pkg" "$out"
+expect_match "dry run prints the npm install of --package" "would run: npm install --prefix $H/pkg.new.XXXXXX --no-audit --no-fund ./x.tgz" "$out"
+expect_match "dry run says the package is swapped in by rename" "then rename it to $H/pkg" "$out"
 
 # An earlier version's files in OCBI_HOME stay.
 mkdir -p "$H"
@@ -267,21 +268,67 @@ fake_pkg "$SH/a"; bash "$here/install.sh" --pieces mcp --home "$SH/a" --bin-dir 
 fake_pkg "$SH/a" old
 bash "$here/install.sh" --pieces mcp --home "$SH/a" --bin-dir "$SB" >/dev/null 2>&1
 expect_eq "a package predating gd.7 is refused and its shim retired" "2 absent" "$? $([ -e "$SB/ocbi-mcp" ] && echo present || echo absent)"
-# --package that installs a package without dist/cli.js is refused and takes the shim down.
-fake_pkg "$SH/a"; bash "$here/install.sh" --pieces mcp --home "$SH/a" --bin-dir "$SB" >/dev/null 2>&1
-check "home A's shim is back" test -x "$SB/ocbi-mcp"
+# The pkg piece: a package that cannot be used never replaces the installed one.
 mkdir -p "$SH/npm-bin"
 cat >"$SH/npm-bin/npm" <<'NPM'
 #!/bin/sh
-# npm stub: "npm install --prefix DIR ..." leaves a package without dist/cli.js.
+# npm stub: installs what NPM_STUB names below --prefix; "fail" leaves a partial download behind.
 while [ $# -gt 0 ]; do [ "$1" = --prefix ] && prefix="$2"; shift; done
-d="$prefix/node_modules/open-codebase-index/dist"; rm -rf "$d"; mkdir -p "$d"
+d="$prefix/node_modules/open-codebase-index/dist"; mkdir -p "$d"
 printf '// --allow-shared-rebuild\n' >"$d/cbi.js"
+case "$NPM_STUB" in
+  fail) exit 1 ;;
+  nocli) ;;
+  crash) echo 'process.exit(3);' >"$d/cli.js" ;;
+  old) echo 'process.exit(0);' >"$d/cli.js" ;;
+  term) kill -TERM "$PPID" ;;
+  good) echo '// checkouts.primary.path OCBI_PLUGIN_VERSION new' >"$d/cli.js" ;;
+esac
 NPM
-chmod 755 "$SH/npm-bin/npm"
-out="$(PATH="$SH/npm-bin:$PATH" bash "$here/install.sh" --pieces mcp --package ./broken.tgz --home "$SH/a" --bin-dir "$SB" 2>&1)"
-expect_eq "--package without dist/cli.js is refused and the shim retired" "2 absent" "$? $([ -e "$SB/ocbi-mcp" ] && echo present || echo absent)"
-expect_match "the refusal names the missing cli.js" "did not install open-codebase-index with dist/cli.js" "$out"
+# mv stub: fails when it is asked to put the new package in place.
+mkdir -p "$SH/mv-bin"
+cat >"$SH/mv-bin/mv" <<'MV'
+#!/bin/sh
+case "$1" in *.new.*) exit 1 ;; esac
+exec /bin/mv "$@"
+MV
+chmod 755 "$SH/npm-bin/npm" "$SH/mv-bin/mv"
+pkg_install() { # pkg_install STUB HOME [PATH-PREFIX]
+  NPM_STUB="$1" PATH="${3:+$3:}$SH/npm-bin:$PATH" bash "$here/install.sh" --pieces mcp --package ./new.tgz --home "$2" --bin-dir "$SB" 2>&1
+}
+tree() { (cd "$1" && find . -type f -exec cksum {} + | sort); }
+siblings() { (cd "$1" && for d in pkg*; do [ -e "$d" ] && printf '%s ' "$d"; done); }
+fake_pkg "$SH/a"; bash "$here/install.sh" --pieces mcp --home "$SH/a" --bin-dir "$SB" >/dev/null 2>&1
+check "home A's shim is back" test -x "$SB/ocbi-mcp"
+before="$(tree "$SH/a/pkg")"
+for stub in fail:'npm install failed' nocli:'did not install open-codebase-index with dist/cli.js' \
+  crash:'does not start with' old:'predates the repository config'; do
+  out="$(pkg_install "${stub%%:*}" "$SH/a")"; rc=$?
+  expect_eq "--package (${stub%%:*}) is refused; package and shim stay, staging goes" "2 pkg  same present" \
+    "$rc $(siblings "$SH/a") $([ "$(tree "$SH/a/pkg")" = "$before" ] && echo same || echo changed) $([ -x "$SB/ocbi-mcp" ] && echo present || echo absent)"
+  expect_match "--package (${stub%%:*}) says why" "${stub#*:}.*pkg is unchanged" "$out"
+done
+pkg_install term "$SH/a" >/dev/null; rc=$?
+expect_eq "an install stopped by a signal leaves the package and no staging" "143 pkg  same" \
+  "$rc $(siblings "$SH/a") $([ "$(tree "$SH/a/pkg")" = "$before" ] && echo same || echo changed)"
+out="$(pkg_install good "$SH/a" "$SH/mv-bin")"; rc=$?
+expect_eq "a swap that fails halfway restores the previous package" "2 pkg  same" \
+  "$rc $(siblings "$SH/a") $([ "$(tree "$SH/a/pkg")" = "$before" ] && echo same || echo changed)"
+expect_match "the failed swap says it restored the package" "restored the previous package" "$out"
+pkg_install good "$SH/a" >/dev/null; rc=$?
+expect_eq "a good package is swapped in and the previous one kept" "0 pkg pkg.previous  new same" \
+  "$rc $(siblings "$SH/a") $(grep -q ' new$' "$SH/a/pkg/node_modules/open-codebase-index/dist/cli.js" && echo new) $([ "$(tree "$SH/a/pkg.previous")" = "$before" ] && echo same)"
+pkg_install good "$SH/a" >/dev/null
+expect_eq "a second install keeps one backup, the package it replaced" "pkg pkg.previous  new" \
+  "$(siblings "$SH/a") $(grep -q ' new$' "$SH/a/pkg.previous/node_modules/open-codebase-index/dist/cli.js" && echo new)"
+rm -rf "$SH/a/pkg"
+pkg_install fail "$SH/a" >/dev/null
+expect_eq "an install killed between the renames is repaired by the next one" "pkg " "$(siblings "$SH/a")"
+pkg_install fail "$SH/fresh" >/dev/null; rc=$?
+expect_eq "a failed first install leaves no package directory" "2 " "$rc $(siblings "$SH/fresh")"
+out="$(NPM_STUB=good PATH="$SH/npm-bin:$PATH" bash "$here/install.sh" --dry-run --pieces mcp --package ./new.tgz --home "$SH/a" --bin-dir "$SB" 2>&1)"
+expect_match "dry run names the backup of an installed package" "would keep the current package in $SH/a/pkg.previous" "$out"
+expect_eq "dry run leaves the package directories alone" "pkg " "$(siblings "$SH/a")"
 # The same home spelled with a trailing slash or through a symlink still owns its shim.
 for alias in "$SH/a/" "$SH/a-link"; do
   ln -sfn "$SH/a" "$SH/a-link"

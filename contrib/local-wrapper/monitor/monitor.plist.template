@@ -2,7 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Runs ocbi-monitor.mjs every minute. Replace @LABEL@, @NODE@, @MONITOR@, @CONFIG@, @STATE_DIR@
      and @PATH@ (see monitor/README.md), write it to ~/Library/LaunchAgents/@LABEL@.plist and load
-     it with launchctl bootstrap. launchd never starts a run while the previous one still runs. -->
+     it with launchctl bootstrap. launchd never starts a run while the previous one still runs.
+     For a job that already exists with a Node.js binary as its program, add <string>/bin/sh</string>
+     before an ocbi-node script: launchd can refuse the changed program (OS_REASON_CODESIGNING). -->
 <plist version="1.0">
 <dict>
   <key>Label</key>

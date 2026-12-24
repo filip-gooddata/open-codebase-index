@@ -12,7 +12,8 @@
 #                                  user units into --systemd-dir (ocbi-schedule install loads them)
 #                        notify    ocbi-notify.sh into OCBI_HOME (macOS: the notifier app is built
 #                                  separately, the command is printed; Linux: uses notify-send)
-#                        pkg       npm install of --package into OCBI_HOME/pkg
+#                        pkg       npm install of --package, checked and then renamed to
+#                                  OCBI_HOME/pkg; the package it replaces stays in pkg.previous
 #   --home DIR           OCBI_HOME (default: $OCBI_HOME, else ${XDG_DATA_HOME:-$HOME/.local/share}/ocbi)
 #   --bin-dir DIR        default: $HOME/.local/bin
 #   --launch-agents-dir D  default: $HOME/Library/LaunchAgents (macOS only)
@@ -257,26 +258,74 @@ install_notify() {
   place 755 "$here/notify/ocbi-notify.sh" "$home/ocbi-notify.sh"
 }
 
+# A new package is installed and checked in pkg.new.*, next to pkg, and then renamed into place, so
+# a failed download or a broken package never touches the one in use. The one it replaces stays in
+# pkg.previous until the next successful install.
+pkg_dir="$home/pkg" pkg_previous="$home/pkg.previous" pkg_staging=""
+
+# restore_pkg: put the backup back when an install stopped between the two renames.
+restore_pkg() {
+  [ ! -e "$pkg_dir" ] && [ ! -L "$pkg_dir" ] && { [ -e "$pkg_previous" ] || [ -L "$pkg_previous" ]; } || return 0
+  mv "$pkg_previous" "$pkg_dir" && printf 'install.sh: restored the previous package in %s\n' "$pkg_dir" >&2
+}
+cleanup_pkg() {
+  [ -n "$pkg_staging" ] || return 0
+  restore_pkg
+  rm -rf "$pkg_staging"
+  pkg_staging=""
+}
+# refuse_pkg MESSAGE: stop without touching the installed package. The shim goes only when there is
+# no installed package behind it either.
+refuse_pkg() {
+  [ -f "$pkg_dir/node_modules/open-codebase-index/dist/cli.js" ] || retire_stale_mcp_shim
+  if [ -e "$pkg_dir" ]; then die "$1; $pkg_dir is unchanged"; else die "$1; nothing was installed"; fi
+}
+
 install_pkg() {
   if [ "$preflight" = 1 ]; then
     [ "$dry_run" = 1 ] || command -v npm >/dev/null 2>&1 || die "npm is not on PATH; nothing was installed"
     return 0
   fi
-  say "pkg -> $home/pkg ($package)"
-  if [ "$dry_run" = 0 ]; then
-    mkdir -p "$home/pkg" || die "cannot create $home/pkg"
-    [ -f "$home/pkg/package.json" ] || printf '{ "private": true }\n' >"$home/pkg/package.json"
-  fi
+  say "pkg -> $pkg_dir ($package)"
   changes=$((changes + 1))
-  run npm install --prefix "$home/pkg" --no-audit --no-fund "$package" || die "npm install failed"
-  [ "$dry_run" = 1 ] && return 0
-  local js
+  if [ "$dry_run" = 1 ]; then
+    run npm install --prefix "$pkg_dir.new.XXXXXX" --no-audit --no-fund "$package"
+    say "  would check the new package, then rename it to $pkg_dir"
+    if [ -e "$pkg_dir" ]; then say "  would keep the current package in $pkg_previous"; fi
+    return 0
+  fi
+  mkdir -p "$home" || die "cannot create $home"
+  trap cleanup_pkg EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  restore_pkg || die "cannot restore $pkg_previous to $pkg_dir"
+  pkg_staging="$(mktemp -d "$pkg_dir.new.XXXXXX")" || die "cannot create a directory in $home"
+  chmod 755 "$pkg_staging"
+  printf '{ "private": true }\n' >"$pkg_staging/package.json" || die "cannot write to $pkg_staging"
+  npm install --prefix "$pkg_staging" --no-audit --no-fund "$package" || refuse_pkg "npm install failed"
+
+  local js problem dist="$pkg_staging/node_modules/open-codebase-index/dist"
   for js in cli.js cbi.js; do
-    [ -f "$home/pkg/node_modules/open-codebase-index/dist/$js" ] || {
-      retire_stale_mcp_shim
-      die "$package did not install open-codebase-index with dist/$js; the servers run cli.js, the hook and rebuild cbi.js"
-    }
+    [ -f "$dist/$js" ] ||
+      refuse_pkg "$package did not install open-codebase-index with dist/$js; the servers run cli.js, the hook and rebuild cbi.js"
+    "$node" "$dist/$js" --help </dev/null >/dev/null || refuse_pkg "dist/$js of $package does not start with $node"
   done
+  problem="$(pkg_problem "$dist")"
+  [ -z "$problem" ] || refuse_pkg "$package $problem"
+
+  if [ -e "$pkg_dir" ] || [ -L "$pkg_dir" ]; then
+    rm -rf "$pkg_previous" || die "cannot remove $pkg_previous"
+    mv "$pkg_dir" "$pkg_previous" || die "cannot move $pkg_dir to $pkg_previous"
+  fi
+  if ! mv "$pkg_staging" "$pkg_dir"; then
+    cleanup_pkg
+    die "cannot move the new package to $pkg_dir"
+  fi
+  pkg_staging=""
+  trap - EXIT HUP INT TERM
+  say "  installed  $pkg_dir"
+  if [ -e "$pkg_previous" ]; then say "  previous package kept in $pkg_previous"; fi
 }
 
 # The mcp and rebuild need a package with the repository config (gd.7) and the shared
@@ -291,18 +340,24 @@ retire_stale_mcp_shim() {
   rm -f "$dest" && printf 'install.sh: removed %s, whose package is unusable, so the plugins fall back to npx\n' "$dest" >&2
 }
 
-check_pkg() {
-  local dist="$home/pkg/node_modules/open-codebase-index/dist"
+# pkg_problem DIST: what makes the package unusable for the selected mcp or rebuild piece, if anything.
+pkg_problem() {
   has_piece mcp || has_piece rebuild || return 0
+  if [ ! -f "$1/cbi.js" ] || [ ! -f "$1/cli.js" ]; then
+    echo "has no dist/cbi.js or dist/cli.js"
+  elif ! grep -qs -- --allow-shared-rebuild "$1/cbi.js" ||
+    ! grep -rqs --include='*.js' 'checkouts.primary.path' "$1"; then
+    echo "predates the repository config (gd.7) or --allow-shared-rebuild (gd.6)"
+  fi
+}
+
+check_pkg() {
+  local problem
   [ -e "$home/pkg/node_modules/open-codebase-index" ] || return 0
-  [ -f "$dist/cbi.js" ] && [ -f "$dist/cli.js" ] || {
-    retire_stale_mcp_shim
-    die "the package in $home/pkg has no dist/cbi.js or dist/cli.js; rerun with --package <gd.7 or later spec>; nothing else was installed"
-  }
-  grep -qs -- --allow-shared-rebuild "$dist/cbi.js" && grep -rqs --include='*.js' 'checkouts.primary.path' "$dist" || {
-    retire_stale_mcp_shim
-    die "the package in $home/pkg predates the repository config (gd.7) or --allow-shared-rebuild (gd.6); rerun with --package <gd.7 or later spec>; nothing else was installed"
-  }
+  problem="$(pkg_problem "$home/pkg/node_modules/open-codebase-index/dist")"
+  [ -n "$problem" ] || return 0
+  retire_stale_mcp_shim
+  die "the package in $home/pkg $problem; rerun with --package <gd.7 or later spec>; nothing else was installed"
 }
 
 install_selected() {

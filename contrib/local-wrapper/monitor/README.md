@@ -134,6 +134,24 @@ Pick a `NODE` path that survives upgrades (a Homebrew `bin/node` rather than a v
 shell path). The job runs it through `ocbi-node`, which falls back to another Node.js 22 or newer
 when that one does not start, as can happen in the middle of an upgrade. The job's `PATH` only has to reach `osascript` and `open` for `ocbi-notify.sh`.
 
+To move a job that is already loaded from a Node.js path to `ocbi-node`, do not put the script
+first in `ProgramArguments` (or in `Program`). When an existing job's program changes from a binary
+to a script, launchd can refuse to start it: `launchctl print` then shows
+`OS_REASON_CODESIGNING`. Run the script with `/bin/sh` instead, in the plist:
+
+```xml
+<key>ProgramArguments</key>
+<array>
+  <string>/bin/sh</string>
+  <string>/path/to/ocbi/ocbi-node</string>
+  <string>/path/to/ocbi/ocbi-monitor.mjs</string>
+  <string>--config</string>
+  <string>/path/to/monitor.json</string>
+</array>
+```
+
+Then boot the job out and bootstrap it again, as below and above.
+
 Remove it with `launchctl bootout "gui/$(id -u)/$LABEL"`, then delete the plist,
 `$OCBI_HOME/ocbi-monitor.mjs` and `$OCBI_HOME/monitor`.
 

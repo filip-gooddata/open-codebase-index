@@ -300,6 +300,8 @@ install_pkg() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
   restore_pkg || die "cannot restore $pkg_previous to $pkg_dir"
+  # Left behind by an install that was killed too hard to clean up. One still running is younger.
+  find "$home/" -maxdepth 1 -type d -name "${pkg_dir##*/}.new.??????" -mmin +1440 -exec rm -rf {} +
   pkg_staging="$(mktemp -d "$pkg_dir.new.XXXXXX")" || die "cannot create a directory in $home"
   chmod 755 "$pkg_staging"
   printf '{ "private": true }\n' >"$pkg_staging/package.json" || die "cannot write to $pkg_staging"

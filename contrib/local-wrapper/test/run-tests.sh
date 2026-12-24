@@ -324,6 +324,10 @@ expect_eq "a second install keeps one backup, the package it replaced" "pkg pkg.
 rm -rf "$SH/a/pkg"
 pkg_install fail "$SH/a" >/dev/null
 expect_eq "an install killed between the renames is repaired by the next one" "pkg " "$(siblings "$SH/a")"
+mkdir "$SH/a/pkg.new.killed" "$SH/a/pkg.new.recent"; touch -t 202001010000 "$SH/a/pkg.new.killed"
+pkg_install fail "$SH/a" >/dev/null
+expect_eq "an install removes staging directories of killed ones, not a recent one" "pkg pkg.new.recent " "$(siblings "$SH/a")"
+rmdir "$SH/a/pkg.new.recent"
 pkg_install fail "$SH/fresh" >/dev/null; rc=$?
 expect_eq "a failed first install leaves no package directory" "2 " "$rc $(siblings "$SH/fresh")"
 out="$(NPM_STUB=good PATH="$SH/npm-bin:$PATH" bash "$here/install.sh" --dry-run --pieces mcp --package ./new.tgz --home "$SH/a" --bin-dir "$SB" 2>&1)"

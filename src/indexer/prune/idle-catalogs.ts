@@ -35,6 +35,8 @@ export interface IdleCatalogSurvey {
 export interface IdleCatalogSurveyInput {
   projectRoot: string;
   indexPath: string;
+  /** Whether an open session in this checkout holds a background-worker lease. */
+  sessionsTakeLease: (checkoutPath: string) => boolean;
   /** Worktrees whose last activity is at or before this time are idle. */
   cutoffMs: number;
   keyFor: (identity: string) => string;
@@ -99,7 +101,12 @@ function readActivity(
     const sessionMs = readBackgroundWorkerActivity(input.indexPath, worktree.path);
     if (sessionMs !== null) times.push(sessionMs);
     const lastActivityMs = Math.max(...times);
-    return Number.isFinite(lastActivityMs) ? { lastActivityMs } : { unknown: "unreadable timestamps" };
+    if (!Number.isFinite(lastActivityMs)) return { unknown: "unreadable timestamps" };
+    // Only a session that indexes or watches takes a lease, so elsewhere a missing one proves nothing.
+    if (sessionMs === null && lastActivityMs <= input.cutoffMs && !input.sessionsTakeLease(worktree.path)) {
+      return { unknown: "an open session leaves no trace while automatic indexing and file watching are off" };
+    }
+    return { lastActivityMs };
   } catch (error: unknown) {
     return { unknown: error instanceof Error ? error.message : String(error) };
   }

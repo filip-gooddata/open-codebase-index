@@ -15,6 +15,8 @@ import { Indexer } from "../src/indexer/index.js";
 import { acquireIndexLock, IndexLockContentionError, releaseIndexLock } from "../src/indexer/index-lock.js";
 import { CatalogRewrite, Database, hashContent, inspectStoreLayout } from "../src/native/index.js";
 import { chooseCatalogRemoval } from "../src/indexer/store-rewrite/catalog-rewrite.js";
+import { createMcpServer } from "../src/mcp-server.js";
+import { stopBackgroundWorker } from "../src/utils/background-worker.js";
 import { OperationCancelledError } from "../src/utils/operation-control.js";
 import { restoreRowidLayout } from "./helpers/rowid-layout.js";
 
@@ -600,6 +602,13 @@ describe("Indexer.pruneBranchCatalogs", () => {
   describe("with idleDays", () => {
     const DAY_MS = 24 * 60 * 60 * 1000;
 
+    /** Linked worktrees read the main checkout's config, so this sets what a session in any of them does. */
+    function configureSessions(indexing: { autoIndex: boolean; watchFiles: boolean }): void {
+      fs.writeFileSync(path.join(repo, ".opencode", "codebase-index.json"), JSON.stringify({ indexing }));
+    }
+
+    beforeEach(() => configureSessions({ autoIndex: true, watchFiles: false }));
+
     function gitDirOf(checkout: string): string {
       return git(checkout, ["rev-parse", "--absolute-git-dir"]);
     }
@@ -671,6 +680,32 @@ describe("Indexer.pruneBranchCatalogs", () => {
 
       expect(keys(result.catalogs)).toEqual(["gone", "pr/42"]);
       expect(result.idle?.protected).toContainEqual(expect.objectContaining({ key: "idle", reason: "active worktree", idleDays: 0 }));
+    });
+
+    it.each([
+      { autoIndex: false, watchFiles: false, reason: expect.stringContaining("activity unknown, treated as active: an open session") },
+      { autoIndex: true, watchFiles: false, reason: "active worktree" },
+    ])("keeps the catalog under an open session with autoIndex $autoIndex and watchFiles $watchFiles", async ({ autoIndex, watchFiles, reason }) => {
+      seedStore();
+      configureSessions({ autoIndex, watchFiles });
+      const checkout = addWorktree("idle", 40);
+      const server = createMcpServer(checkout, parseConfig({
+        embeddingProvider: "custom",
+        customProvider: { baseUrl: "http://localhost:11434/v1", model: "mock-model", dimensions: 8 },
+        indexing: { autoIndex, watchFiles, autoIndexOnStartup: false, autoGc: false },
+      }), "opencode");
+      try {
+        if (autoIndex) await vi.waitFor(() => expect(fs.readdirSync(indexPath).some((name) => name.endsWith(".lease"))).toBe(true));
+
+        const result = await createIndexer().pruneBranchCatalogs({ idleDays: 30, apply: true });
+
+        expect(keys(result.catalogs)).toEqual(["gone", "pr/42"]);
+        expect(result.idle?.protected).toContainEqual(expect.objectContaining({ key: "idle", reason }));
+        expect(catalogRows("idle")).toBe(5);
+      } finally {
+        await server.close();
+        await stopBackgroundWorker(checkout, "opencode");
+      }
     });
 
     it("treats a worktree as active when any evidence is missing", async () => {

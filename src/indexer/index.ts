@@ -2374,6 +2374,10 @@ export class Indexer {
         cutoffMs: idleCutoff(days, startedAt),
         keyFor: (identity) => this.getBranchCatalogKeyFor(identity),
         sidecarNames: catalogSidecarNames,
+        sessionsTakeLease: (checkoutPath) => {
+          const { indexing } = parseConfig(loadMergedConfig(checkoutPath, this.host, { strict: true }));
+          return indexing.autoIndex || indexing.watchFiles;
+        },
         recordedActivity,
         signal: options.signal,
       });

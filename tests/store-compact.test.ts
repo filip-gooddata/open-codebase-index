@@ -125,15 +125,18 @@ describe("Indexer.compactStore", () => {
     expect(again.compacted).toEqual([]);
   });
 
-  it("keeps the event loop running while it works", async () => {
-    let ticks = 0;
-    const timer = setInterval(() => { ticks += 1; }, 1);
-    try {
-      await createIndexer().compactStore({ apply: true, vacuum: true });
-    } finally {
-      clearInterval(timer);
-    }
-    expect(ticks).toBeGreaterThan(0);
+  it("keeps the event loop free while it works", async () => {
+    sql(`
+      WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 199999)
+        INSERT INTO branch_chunks SELECT 'branch-' || (i % 4), 'extra-chunk-' || i FROM n;
+    `);
+    const before = performance.eventLoopUtilization();
+    const result = await applyStoreCompact(dbPath, { vacuum: true });
+    const { utilization } = performance.eventLoopUtilization(before);
+
+    expect(result.stopped).toBeNull();
+    // Nearly 1 when the native steps run on this thread.
+    expect(utilization).toBeLessThan(0.5);
   });
 
   it("refuses before it changes anything when VACUUM would not fit on the disk", async () => {

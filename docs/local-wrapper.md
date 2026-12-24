@@ -235,6 +235,9 @@ in step 2. Restarting every agent session after step 2 gets there. Then:
   worktrees that still exist but nobody uses, add `--idle-days 30`: it also takes the catalogs of
   worktrees without activity for that long, and never those of the primary checkout, the base
   branch or the current checkout.
+- `ocbi compact --apply --vacuum` makes the database of a store created by 0.38.2-gd.19 or earlier
+  smaller without a rebuild; see [Human CLI](installation.md#human-cli). Run it after a prune, when
+  no index run is due: it holds the index lock for minutes on a store of several gigabytes.
 - A full rebuild is needed only when `ocbi status` reports the store's `compatibility` as
   incompatible: its embeddings come from another provider, model or dimension count (after
   changing `embeddingProvider` or `embeddingModel`), or a release changed a store format (the

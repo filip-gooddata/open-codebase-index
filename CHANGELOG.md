@@ -7,9 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.38.2-gd.20] - 2026-12-24
+
 ### Added
 
 - `ocbi prune --idle-days [<n>]` also removes the catalogs of worktrees that still exist but had no activity for `<n>` days (default 30). It is a dry run without `--apply`, works in batches that can be interrupted and repeated, and lists what it kept and why. The primary checkout, the base branch, the current checkout and the shared default catalog are never selected. Without the option, prune behaves as before.
+- `ocbi compact` makes the database of a store with many branches smaller. It rewrites the per-branch tables of an existing store into the layout new stores now get, without changing any indexed data. It is a dry run that shows sizes and layout until you add `--apply`; `--vacuum` then shrinks the database file and needs about twice the live data in free disk space. Opening a store never rewrites it. The schema version is unchanged, so 0.38.2-gd.18 and gd.19 sessions keep working on a rewritten store, also while it is being rewritten.
+
+### Changed
+
+- New stores keep `branch_chunks` and `branch_symbols` as `WITHOUT ROWID` tables without the redundant branch indexes, and index only the call edges that have a target by target.
 
 ### Fixed
 

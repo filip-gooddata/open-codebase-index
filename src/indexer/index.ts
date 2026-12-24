@@ -61,6 +61,7 @@ import {
 import { getChunkGitBlame, type GitBlameMetadata } from "./git-blame.js";
 import { applyBranchPrune, applyIdleBranchPrune, BRANCH_PRUNE_ORPHAN_GC_PENDING_KEY, BRANCH_SEED_METADATA_PREFIXES, catalogSidecarNames, collectBranchPruneOrphans, planBranchPrune, readRecordedIdleActivity, withoutLiveCatalogs, type BranchPrunePlan, type BranchPruneResult } from "./branch-prune.js";
 import { idleCutoff, surveyIdleCatalogs, type IdleCatalogSurvey } from "./prune/idle-catalogs.js";
+import { applyStoreCompact, planStoreCompact, type StoreCompactResult } from "./compact.js";
 import {
   computeSymbolId,
   FallbackView,
@@ -2479,6 +2480,51 @@ export class Indexer {
       }
       return prune(true, recoveredOwners.length > 0);
     }, options.signal);
+  }
+
+  /**
+   * Rewrites the store's per-branch membership tables into their compact layout,
+   * and optionally VACUUMs. Only the database is touched, and no row changes.
+   */
+  async compactStore(
+    options: { apply?: boolean; vacuum?: boolean; signal?: AbortSignal } = {},
+  ): Promise<StoreCompactResult> {
+    const databasePath = (): string => {
+      const dbPath = path.join(this.indexPath, "codebase.db");
+      if (!existsSync(dbPath)) throw new Error(`No index database at ${dbPath}.`);
+      return dbPath;
+    };
+    const planPath = databasePath();
+    if (!options.apply) return planStoreCompact(planPath);
+    // Releases that share the store reject a lock record whose operation they do not know, and
+    // would then need `ocbi unlock` after an interrupted run. They all know "prune", which like
+    // this commits whole or rolls back and leaves nothing for the next index run to repair.
+    return this.withIndexMutationLease("prune", async (recoveredOwners) => {
+      if (recoveredOwners.some((owner) => owner.operation !== "prune")) {
+        throw new Error("An interrupted index writer left recovery pending. Run `ocbi index` before compacting.");
+      }
+      const dbPath = databasePath();
+      if (recoveredOwners.length > 0) this.finishInterruptedPrune(dbPath);
+      return applyStoreCompact(dbPath, { vacuum: options.vacuum === true, signal: options.signal });
+    }, options.signal);
+  }
+
+  /** The lease forgets an interrupted prune once this run returns, so its orphan collection has to happen here. */
+  private finishInterruptedPrune(dbPath: string): void {
+    const reader = Database.openReadOnly(dbPath);
+    let pending: boolean;
+    try {
+      pending = reader.getMetadata(BRANCH_PRUNE_ORPHAN_GC_PENDING_KEY) !== null;
+    } finally {
+      reader.close();
+    }
+    if (!pending) return;
+    const database = new Database(dbPath);
+    try {
+      collectBranchPruneOrphans(database);
+    } finally {
+      database.close();
+    }
   }
 
   private chunkMetadataFromData(chunk: ChunkData): ChunkMetadata {

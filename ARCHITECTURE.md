@@ -195,7 +195,7 @@ Rust components exposed via NAPI:
 | InvertedIndex | Custom | BM25 keyword search |
 | Hasher | xxhash-rust | Fast content hashing |
 
-The crate root in `native/src/lib.rs` remains the NAPI assembly facade. The Database NAPI class lives in `native/src/bindings/database.rs`. SQLite call-graph rows and queries live in `native/src/db/call_graph.rs`, while the remaining schema, migrations, chunk, embedding, and branch persistence stay in `native/src/db.rs`. Source-level TypeScript/JavaScript module resolution stays above this boundary in the TypeScript indexer; the persisted call-edge contract and NAPI value shapes remain unchanged.
+The crate root in `native/src/lib.rs` remains the NAPI assembly facade. The Database NAPI class lives in `native/src/bindings/database.rs`. SQLite call-graph rows and queries live in `native/src/db/call_graph.rs`, while the remaining schema, migrations, chunk, embedding, and branch persistence stay in `native/src/db.rs`. `native/src/db/compact.rs` rewrites the per-branch membership tables of older stores for `ocbi compact`; both layouts are valid at schema version 8, and no code may assume either. Source-level TypeScript/JavaScript module resolution stays above this boundary in the TypeScript indexer; the persisted call-edge contract and NAPI value shapes remain unchanged.
 
 ### Tool Runtime (`src/tools/`)
 

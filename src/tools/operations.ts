@@ -36,6 +36,7 @@ import type { SharedArchitectureContextArgs, SharedCodeCommunitiesArgs, SharedIn
 import { calculatePercentage, formatProgressTitle, formatStatus } from "./utils.js";
 import type { LogLevel } from "../config/schema.js";
 import type { BranchPruneResult } from "../indexer/branch-prune.js";
+import type { StoreCompactResult } from "../indexer/compact.js";
 import type { LogEntry } from "../utils/logger.js";
 import type { CostEstimate, DryRunEstimate } from "../utils/cost.js";
 import type { AutoIndexStatusSnapshot } from "../utils/auto-index.js";
@@ -875,6 +876,17 @@ export async function pruneBranchCatalogs(
 ): Promise<BranchPruneResult> {
   const root = getProjectRoot(projectRoot, host);
   return getIndexerForProject(root, host).pruneBranchCatalogs({ ...args, signal: control?.signal });
+}
+
+/** Rewrites the store's per-branch membership tables into their compact layout; a dry run unless `apply`. */
+export async function compactStore(
+  projectRoot: string | undefined,
+  host: HostMode,
+  args: { apply?: boolean; vacuum?: boolean } = {},
+  control?: OperationControl,
+): Promise<StoreCompactResult> {
+  const root = getProjectRoot(projectRoot, host);
+  return getIndexerForProject(root, host).compactStore({ ...args, signal: control?.signal });
 }
 
 /** Rebuilds a broken vector index from the embeddings the store's database holds. */

@@ -295,6 +295,18 @@ These catalogs are never taken: the primary checkout (`checkouts.primary.path` i
 
 An idle prune works in batches of about a million rows, each its own transaction with its own check of worktrees and activity, so the write-ahead log stays small. A worktree that became active meanwhile keeps its catalog, and the command exits 1. Orphans are collected once at the end. After an interruption, run the same command again to finish.
 
+The per-branch tables make up most of a store with many branches. Stores created by 0.38.2-gd.19 or earlier keep each of their rows more often than needed. `ocbi compact` shows the size of the database, its free space, its WAL and each per-branch table, and what a rewrite would save. It reads the whole of those tables, so it takes a while on a store of several gigabytes.
+
+```bash
+ocbi compact --project /path/to/repo --host claude                    # dry run
+ocbi compact --apply --project /path/to/repo --host claude            # rewrite the older tables
+ocbi compact --apply --vacuum --project /path/to/repo --host claude   # and shrink the database file
+```
+
+`--apply` takes the index lock and rewrites one table per transaction, so an interrupted run leaves a valid store and the next one goes on with the remaining tables. No chunk, embedding, symbol or call edge changes. The space it saves stays in the database file and is used for later writes; `--vacuum` gives it back to the disk. VACUUM writes the live data once to a temporary file and once to the WAL, both next to the store, so it needs about twice the live data in free disk space, and the command refuses before it changes anything when that is missing. Searches in other sessions keep working meanwhile, also in sessions of 0.38.2-gd.18 and gd.19, while index runs wait or report `INDEX_BUSY`. The lock record names the operation `prune`, which earlier releases know how to recover.
+
+When another process holds a read snapshot, VACUUM does not start and the command exits 1 with the tables already rewritten. When only the last step is blocked, it reports that the WAL file could not be emptied; run `ocbi compact --apply` again later. `--json` prints the structured result.
+
 Index mutations hold `indexing.lock` in the index directory. When its owner exits without releasing it, the next run on the same machine recovers it. A lock counts as this machine's when its machine id matches: new locks record a hash of `/etc/machine-id` plus the PID namespace on Linux, of the platform UUID on macOS, or of the MachineGuid on Windows. A lock without a machine id (written by an older release, or on a machine without one) counts only when it names this machine and the index sits on storage known to be local: the OS hostname, a different spelling of it, or on macOS the configured HostName or the Bonjour LocalHostName with or without `.local`. Storage counts as local when the filesystem visible at the index directory is known to be: on Linux its statfs type is a local one (ext4, xfs, btrfs, zfs, tmpfs, overlay and similar); on macOS every mount-table entry on its path whose device matches the directory's is marked `local`. On any other storage, or where the mount table cannot be read, a machine elsewhere could use the same name, so such a lock is not recovered automatically. A lock from another machine is never recovered automatically, because its process cannot be checked from here, and a lock's age is never taken as proof that its owner stopped. When automatic recovery is refused, `INDEX_BUSY` names the command to run:
 
 ```bash

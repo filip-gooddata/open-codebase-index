@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { formatVectorRepairResult, parseCbiCommandArgs, runCbiCli, STATUS_UNREADABLE_EXIT_CODE } from "../src/adapters/cbi.js";
+import type { StoreCompactResult } from "../src/indexer/compact.js";
 import type { VectorRepairResult } from "../src/indexer/index.js";
 
 describe("ocbi CLI (with cbi compatibility alias)", () => {
@@ -286,6 +287,71 @@ describe("ocbi CLI (with cbi compatibility alias)", () => {
       const text = formatVectorRepairResult({ ...base, outcome: "repaired", broken, catalogChunks: 5, restoredChunks: 3, missingChunks: 2 });
       expect(text).toContain("3 of 5 chunks restored");
       expect(text).toContain("2 chunks have no stored embedding");
+    });
+  });
+
+  describe("compact", () => {
+    const sizes = {
+      databaseBytes: 3 * 1024 ** 3,
+      walBytes: 0,
+      freeBytes: 1024 ** 2,
+      tables: [
+        { name: "branch_chunks", withoutRowid: false, needsCompaction: true, bytes: 900 * 1024 ** 2, estimatedBytes: 600 * 1024 ** 2 },
+        { name: "branch_call_edges_stale", withoutRowid: false, needsCompaction: false, bytes: 8192, estimatedBytes: 8192 },
+      ],
+    };
+    const dryRun: StoreCompactResult = {
+      applied: false, indexPath: "/store/index", before: sizes, after: null, compacted: [], vacuum: null, walTruncated: null, stopped: null, elapsedMs: 5,
+    };
+
+    async function compact(run: () => Promise<StoreCompactResult>, ...flags: string[]) {
+      const stdout: string[] = [];
+      const stderr: string[] = [];
+      const calls: unknown[] = [];
+      const exitCode = await runCbiCli(["node", "ocbi", "compact", "--project", "/repo", "--host", "codex", ...flags], "/tmp", {
+        runCompact: async (root, host, options) => {
+          calls.push([root, host, options]);
+          return run();
+        },
+        printStdout: (text) => stdout.push(text),
+        printStderr: (text) => stderr.push(text),
+      });
+      return { exitCode, stdout: stdout.join("\n"), stderr: stderr.join("\n"), calls };
+    }
+
+    it("is a dry run by default and passes --apply and --vacuum through", async () => {
+      const dry = await compact(async () => dryRun);
+      expect(dry.exitCode).toBe(0);
+      expect(dry.calls).toEqual([["/repo", "codex", { apply: false, vacuum: false }]]);
+      expect(dry.stdout).toContain("Now: database 3.0 GiB (1.0 MiB free inside), WAL 0 B");
+      expect(dry.stdout).toContain("branch_chunks  900.0 MiB  not compact, about 600.0 MiB once rewritten");
+      expect(dry.stdout).toContain("Would rewrite: branch_chunks\n");
+      expect((await compact(async () => dryRun, "--apply", "--vacuum")).calls).toEqual([["/repo", "codex", { apply: true, vacuum: true }]]);
+    });
+
+    it("rejects --vacuum without --apply and unknown arguments", async () => {
+      for (const flags of [["--vacuum"], ["--force"], ["extra"]]) {
+        const { exitCode, calls } = await compact(async () => dryRun, ...flags);
+        expect(exitCode).toBe(1);
+        expect(calls).toEqual([]);
+      }
+    });
+
+    it("exits 1 with the reason when the run stopped, and prints JSON on request", async () => {
+      const stopped: StoreCompactResult = { ...dryRun, applied: true, after: sizes, walTruncated: false, stopped: "Not enough disk space to VACUUM." };
+      const text = await compact(async () => stopped, "--apply");
+      expect(text.exitCode).toBe(1);
+      expect(text.stderr).toContain("Stopped: Not enough disk space to VACUUM.");
+      expect(text.stderr).toContain("The WAL file could not be emptied");
+      expect(JSON.parse((await compact(async () => dryRun, "--json")).stdout)).toEqual(dryRun);
+    });
+
+    it("reports a busy store as INDEX_BUSY", async () => {
+      const { exitCode, stderr } = await compact(async () => {
+        throw Object.assign(new Error("Index mutation already in progress: PID 1"), { code: "INDEX_BUSY" });
+      }, "--apply");
+      expect(exitCode).toBe(1);
+      expect(stderr).toMatch(/^INDEX_BUSY: another index operation holds the store/);
     });
   });
 });

@@ -1,0 +1,43 @@
+CHANGELOG.md
+  s_66170ff9ed3d13::t_34d7f1bf5b845d 10-17
+docs/installation.md
+  s_66170ff9ed3d13::t_3ce40c8daa6e85 289,292-297
+docs/local-wrapper.md
+  s_66170ff9ed3d13::t_a0b28db910dfdd 46,234-237
+src/adapters/cbi.ts
+  s_66170ff9ed3d13::t_c94f556ca00219 42,57-59,71,86-88,123,156,172-183,236-239,385
+src/config/repository-route.ts
+  s_66170ff9ed3d13::t_29efcabc0fa5ce 207-217
+src/git/worktree-catalogs.ts
+  s_66170ff9ed3d13::t_076b6b766211ad 71-78,80-84,86,89,101-102,104-105,110-120
+src/indexer/branch-prune.ts
+  s_66170ff9ed3d13::t_16fa9190e8f656 7,9,37-46,80-81,93-94,103,111-112,114,118-122,147-149,160,168,172-200,234-251,259-273,294,303-396,415-422,428,438-439
+src/indexer/index.ts
+  s_66170ff9ed3d13::t_68e5e86b5e2c97 62-63,2357-2358,2361,2364-2381,2402,2404-2408,2413,2439,2452-2458
+src/indexer/prune/idle-catalogs.ts
+  s_66170ff9ed3d13::t_ed820d74de02fc 1-164
+src/tools/operations.ts
+  s_66170ff9ed3d13::t_4efbdc639ebc96 873
+src/utils/background-worker.ts
+  s_66170ff9ed3d13::t_879df2785e809a 14,175-190
+tests/branch-prune.test.ts
+  s_66170ff9ed3d13::t_7e69cc8112f8a1 2,9-10,13,85,597-859,931-953
+tests/retrieval-fallback.test.ts
+  s_66170ff9ed3d13::t_ac2011e6cc03f3 439-484
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6029f2fea23e48c61a946155ac67e984c1b8fcfd",
+  "prompts": {},
+  "sessions": {
+    "s_66170ff9ed3d13": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e18e8581-11d9-48cb-84b4-7012c5c7d329",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

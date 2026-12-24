@@ -9,7 +9,7 @@ use xxhash_rust::xxh3::Xxh3;
 
 /// The membership tables, indexes and triggers of a store that 0.38.2-gd.19
 /// created, from before new stores got the compact layout.
-fn restore_rowid_layout(conn: &Connection) {
+pub(super) fn restore_rowid_layout(conn: &Connection) {
     conn.execute_batch("PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON; BEGIN;")
         .unwrap();
     for (table, key) in [
@@ -50,7 +50,7 @@ const SYMBOLS: usize = 200;
 
 /// A store in the old layout with rows in every table, unresolved targets,
 /// queued rows and the marker that a delete trigger would clear.
-fn old_store() -> (TempDir, PathBuf) {
+pub(super) fn old_store() -> (TempDir, PathBuf) {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("codebase.db");
     seed_store(&path, SYMBOLS);
@@ -70,7 +70,7 @@ fn old_store() -> (TempDir, PathBuf) {
     (dir, path)
 }
 
-fn compact_all(path: &Path) -> Vec<String> {
+pub(super) fn compact_all(path: &Path) -> Vec<String> {
     let pending: Vec<String> = inspect_store_layout(path)
         .unwrap()
         .tables
@@ -85,7 +85,7 @@ fn compact_all(path: &Path) -> Vec<String> {
 }
 
 /// Every table's rows in logical order.
-fn content_checksums(conn: &Connection) -> Vec<(String, u64)> {
+pub(super) fn content_checksums(conn: &Connection) -> Vec<(String, u64)> {
     let tables: Vec<String> = conn
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
         .unwrap()
@@ -120,7 +120,7 @@ fn content_checksums(conn: &Connection) -> Vec<(String, u64)> {
 }
 
 /// Every schema object with its text, minus the quotes RENAME puts around a name.
-fn schema(conn: &Connection) -> Vec<(String, String)> {
+pub(super) fn schema(conn: &Connection) -> Vec<(String, String)> {
     conn.prepare("SELECT type || ':' || name, COALESCE(sql, '') FROM sqlite_master ORDER BY 1")
         .unwrap()
         .query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))

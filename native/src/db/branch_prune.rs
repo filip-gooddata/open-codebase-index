@@ -40,7 +40,11 @@ fn count_rows(conn: &Connection, table: &str, branch: &str) -> DbResult<usize> {
     Ok(count as usize)
 }
 
-fn distinct_branches(conn: &Connection, table: &str, out: &mut Vec<String>) -> DbResult<()> {
+pub(super) fn distinct_branches(
+    conn: &Connection,
+    table: &str,
+    out: &mut Vec<String>,
+) -> DbResult<()> {
     // Skip-scan the (branch, ...) primary key: one seek per catalog, not one per row.
     let mut stmt = conn.prepare(&format!(
         "WITH RECURSIVE keys(branch) AS (

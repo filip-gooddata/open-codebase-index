@@ -1,13 +1,10 @@
-import type { MembershipTableLayout, StoreLayout } from "../native/index.js";
+import type { MembershipTableLayout, StoreLayout } from "../../native/index.js";
 
 import { statSync } from "node:fs";
-import { statfs } from "node:fs/promises";
 import * as path from "node:path";
 
-import { compactMembershipTable, inspectStoreLayout, truncateStoreWal, vacuumStore } from "../native/index.js";
-
-/** Free space a step has to leave beyond its own estimate: a tenth of it, and at least this. */
-const DISK_MARGIN_BYTES = 256 * 1024 * 1024;
+import { compactMembershipTable, inspectStoreLayout, truncateStoreWal, vacuumStore } from "../../native/index.js";
+import { diskShortage, formatBytes, rewriteBytes, type ReadFreeBytes } from "./disk-space.js";
 
 export interface StoreSizes {
   databaseBytes: number;
@@ -42,13 +39,7 @@ export interface StoreCompactResult {
 export interface StoreCompactOptions {
   vacuum: boolean;
   signal?: AbortSignal;
-  /** Free bytes for this user on the volume of a directory. */
-  readFreeBytes?: (directory: string) => Promise<number>;
-}
-
-async function readFreeBytesOf(directory: string): Promise<number> {
-  const { bavail, bsize } = await statfs(directory);
-  return bavail * bsize;
+  readFreeBytes?: ReadFreeBytes;
 }
 
 function storeSizes(dbPath: string, layout: StoreLayout): StoreSizes {
@@ -62,26 +53,6 @@ function storeSizes(dbPath: string, layout: StoreLayout): StoreSizes {
 
 function liveBytes(layout: StoreLayout): number {
   return (layout.pageCount - layout.freePages) * layout.pageSize;
-}
-
-/** Says why there is not enough room for a step, or null when there is. */
-async function diskShortage(
-  step: string,
-  neededBytes: number,
-  dbPath: string,
-  readFreeBytes: (directory: string) => Promise<number>,
-): Promise<string | null> {
-  const directory = path.dirname(dbPath);
-  const required = neededBytes + Math.max(DISK_MARGIN_BYTES, neededBytes / 10);
-  const free = await readFreeBytes(directory);
-  if (free >= required) return null;
-  return `Not enough disk space to ${step}: it needs about ${formatBytes(required)} on the volume of ${directory} `
-    + `for the WAL and temporary files, and ${formatBytes(free)} is free.`;
-}
-
-/** The rewritten table goes through the WAL into the database file, and its indexes are sorted in temporary files. */
-function rewriteBytes(table: MembershipTableLayout): number {
-  return table.estimatedBytes * 3;
 }
 
 /** VACUUM writes the live data to a temporary file and again to the WAL. Both are on the store's volume. */
@@ -112,7 +83,7 @@ export async function planStoreCompact(dbPath: string): Promise<StoreCompactResu
  */
 export async function applyStoreCompact(dbPath: string, options: StoreCompactOptions): Promise<StoreCompactResult> {
   const startedAt = Date.now();
-  const readFreeBytes = options.readFreeBytes ?? readFreeBytesOf;
+  const { readFreeBytes } = options;
   const layout = await inspectStoreLayout(dbPath);
   const result: StoreCompactResult = {
     applied: true,
@@ -136,7 +107,7 @@ export async function applyStoreCompact(dbPath: string, options: StoreCompactOpt
     }
     for (const table of pending) {
       if (options.signal?.aborted) return "The run was cancelled.";
-      const shortage = await diskShortage(`rewrite ${table.name}`, rewriteBytes(table), dbPath, readFreeBytes);
+      const shortage = await diskShortage(`rewrite ${table.name}`, rewriteBytes(table.estimatedBytes), dbPath, readFreeBytes);
       if (shortage) return shortage;
       const tableStartedAt = Date.now();
       const rows = await compactMembershipTable(dbPath, table.name);
@@ -166,18 +137,6 @@ export async function applyStoreCompact(dbPath: string, options: StoreCompactOpt
   result.after = storeSizes(dbPath, await inspectStoreLayout(dbPath));
   result.elapsedMs = Date.now() - startedAt;
   return result;
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${Math.round(bytes)} B`;
-  const units = ["KiB", "MiB", "GiB", "TiB"];
-  let value = bytes / 1024;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return `${value.toFixed(1)} ${units[unit]}`;
 }
 
 function formatSizes(label: string, sizes: StoreSizes): string[] {

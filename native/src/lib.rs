@@ -18,6 +18,7 @@ use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use std::path::PathBuf;
 
+pub use bindings::catalog_rewrite::*;
 pub use bindings::compact::*;
 pub use bindings::database::*;
 pub use chunker::*;

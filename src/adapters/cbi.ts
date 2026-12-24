@@ -12,7 +12,7 @@ import { parseConfig } from "../config/schema.js";
 import { resolveDefaultProjectRoot } from "../git/index.js";
 import type { WorkspaceStatusResult } from "../tools/workspace-status.js";
 import type { BranchPruneResult } from "../indexer/branch-prune.js";
-import type { StoreCompactResult } from "../indexer/compact.js";
+import type { StoreCompactResult } from "../indexer/store-rewrite/compact.js";
 import type { VectorRepairResult } from "../indexer/index.js";
 import type { BreakIndexLockResult, IndexLockEntry } from "../indexer/index-lock.js";
 import { FRESH_INDEX_LOCK_MS } from "../indexer/index-lock.js";
@@ -425,7 +425,7 @@ export async function runCbiCli(argv: string[], cwd: string, deps: CbiDeps = {})
         stderr(`INDEX_BUSY: another index operation holds the store; run compact again when it finishes. ${error.message}`);
         return 1;
       }
-      const { formatStoreCompactResult } = await import("../indexer/compact.js");
+      const { formatStoreCompactResult } = await import("../indexer/store-rewrite/compact.js");
       (result.stopped === null ? stdout : stderr)(args.json ? JSON.stringify(result, null, 2) : formatStoreCompactResult(result));
       return result.stopped === null ? 0 : 1;
     }

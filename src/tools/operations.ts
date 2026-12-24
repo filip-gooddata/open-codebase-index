@@ -36,7 +36,7 @@ import type { SharedArchitectureContextArgs, SharedCodeCommunitiesArgs, SharedIn
 import { calculatePercentage, formatProgressTitle, formatStatus } from "./utils.js";
 import type { LogLevel } from "../config/schema.js";
 import type { BranchPruneResult } from "../indexer/branch-prune.js";
-import type { StoreCompactResult } from "../indexer/compact.js";
+import type { StoreCompactResult } from "../indexer/store-rewrite/compact.js";
 import type { LogEntry } from "../utils/logger.js";
 import type { CostEstimate, DryRunEstimate } from "../utils/cost.js";
 import type { AutoIndexStatusSnapshot } from "../utils/auto-index.js";

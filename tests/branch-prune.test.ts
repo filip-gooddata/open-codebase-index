@@ -13,7 +13,10 @@ import { parseWorktreeList } from "../src/git/worktree-catalogs.js";
 import { batchBranchPruneCatalogs, BRANCH_PRUNE_ORPHAN_GC_PENDING_KEY, planBranchPrune } from "../src/indexer/branch-prune.js";
 import { Indexer } from "../src/indexer/index.js";
 import { acquireIndexLock, IndexLockContentionError, releaseIndexLock } from "../src/indexer/index-lock.js";
-import { Database, hashContent } from "../src/native/index.js";
+import { CatalogRewrite, Database, hashContent, inspectStoreLayout } from "../src/native/index.js";
+import { chooseCatalogRemoval } from "../src/indexer/store-rewrite/catalog-rewrite.js";
+import { OperationCancelledError } from "../src/utils/operation-control.js";
+import { restoreRowidLayout } from "./helpers/rowid-layout.js";
 
 function git(cwd: string, args: string[]): string {
   return execFileSync("git", ["-c", "gc.auto=0", "-c", "maintenance.auto=false", ...args], {
@@ -751,8 +754,13 @@ describe("Indexer.pruneBranchCatalogs", () => {
       expect(catalogRows("feature")).toBe(5);
     });
 
-    /** Makes every catalog count as a full batch. */
+    /** Makes every catalog count as a full batch, in a store where others hold most of the rows. */
     function oneCatalogPerBatch(): void {
+      countCatalogsAsLarge();
+      vi.spyOn(CatalogRewrite, "estimate").mockResolvedValue({ keptRows: 100_000_000, bytes: 0 });
+    }
+
+    function countCatalogsAsLarge(): void {
       const original = Database.prototype.countBranchCatalogRows;
       vi.spyOn(Database.prototype, "countBranchCatalogRows").mockImplementation(function (this: Database, ...args) {
         return original.apply(this, args).map((rows) => ({ ...rows, branchChunks: 1_000_000 }));
@@ -839,6 +847,153 @@ describe("Indexer.pruneBranchCatalogs", () => {
       expect(count("SELECT COUNT(*) AS n FROM chunks WHERE chunk_id IN ('c-gone-only', 'c-idle-only', 'c-pr/42-only')")).toBe(0);
       expect(count("SELECT COUNT(*) AS n FROM metadata WHERE key LIKE 'prune.%'")).toBe(0);
       expect(fs.readdirSync(indexPath).some((name) => name.startsWith("indexing.lock"))).toBe(false);
+    });
+
+    describe("when the selected catalogs hold a large share of the rows", () => {
+      /** Every logical row, and the sidecars. */
+      function storeContents(): Record<string, unknown> {
+        const db = new DatabaseSync(dbPath, { readOnly: true });
+        const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as Array<{ name: string }>;
+        const contents: Record<string, unknown> = Object.fromEntries(tables.map(({ name }) =>
+          [name, db.prepare(`SELECT * FROM ${name}`).all().map((row) => JSON.stringify(row, (_key, value: unknown) =>
+            value instanceof Uint8Array ? Buffer.from(value).toString("hex") : value)).sort()]));
+        db.close();
+        contents.sidecars = fs.readdirSync(indexPath).filter((name) => name.endsWith(".json")).sort();
+        return contents;
+      }
+
+      function makeActive(checkout: string): void {
+        const now = new Date();
+        fs.utimesSync(path.join(gitDirOf(checkout), "HEAD"), now, now);
+      }
+
+      function afterRewriteStarts(callback: () => void): void {
+        const original = CatalogRewrite.prototype.start;
+        vi.spyOn(CatalogRewrite.prototype, "start").mockImplementation(async function (this: CatalogRewrite, ...args) {
+          const rows = await original.apply(this, args);
+          callback();
+          return rows;
+        });
+      }
+
+      it.each(["rowid", "compact"])("rewrites a store in the %s layout to what batched deletes leave", async (layout) => {
+        seedStore();
+        addWorktree("idle", 40);
+        sql(`INSERT INTO branch_call_edges_stale SELECT branch, edge_id FROM branch_call_edges;
+          INSERT INTO branch_call_edges_pending_gc SELECT branch, edge_id FROM branch_call_edges WHERE branch IN ('main', 'gone');
+          INSERT INTO branch_call_edges (branch, edge_id, to_symbol_id, is_resolved) VALUES ('edges-only', 'e-main-only', NULL, 0);
+          INSERT INTO metadata (key, value) VALUES ('callGraph.orphansTracked', '1');`);
+        if (layout === "rowid") restoreRowidLayout(dbPath);
+        const seeded = path.join(tempDir, "seeded");
+        fs.cpSync(indexPath, seeded, { recursive: true, preserveTimestamps: true });
+
+        const deletes = vi.spyOn(Database.prototype, "deleteBranchCatalogs");
+        countCatalogsAsLarge();
+        const rewritten = await createIndexer().pruneBranchCatalogs({ idleDays: 30, apply: true });
+        const rewrittenContents = storeContents();
+        expect(deletes).not.toHaveBeenCalled();
+        expect(rewritten.idle?.method).toMatchObject({ rewrite: true });
+        expect((await inspectStoreLayout(dbPath)).tables.filter((table) => table.needsCompaction)).toEqual([]);
+
+        fs.rmSync(indexPath, { recursive: true });
+        fs.cpSync(seeded, indexPath, { recursive: true, preserveTimestamps: true });
+        vi.restoreAllMocks();
+        oneCatalogPerBatch();
+        const batched = await createIndexer().pruneBranchCatalogs({ idleDays: 30, apply: true });
+        expect(batched.idle?.method).toMatchObject({ rewrite: false });
+
+        expect(rewrittenContents).toEqual(storeContents());
+        const { catalogs, removed, gc, refused } = batched;
+        expect(rewritten).toMatchObject({ catalogs, removed, gc, refused });
+        expect(keys(catalogs)).toEqual(["edges-only", "gone", "idle", "pr/42"]);
+        expect(removed).toMatchObject({ branchChunks: 6, branchCallEdges: 4, branchCallEdgesStale: 3, metadata: 6, sidecars: 9 });
+      });
+
+      it("puts back worktrees that become active before the commit, however often", async () => {
+        seedStore();
+        const first = addWorktree("idle", 40);
+        const second = addWorktree("idle-2", 40);
+        countCatalogsAsLarge();
+        afterRewriteStarts(() => makeActive(first));
+        const restore = CatalogRewrite.prototype.restore;
+        const restores = vi.spyOn(CatalogRewrite.prototype, "restore").mockImplementation(async function (this: CatalogRewrite, ...args) {
+          makeActive(second);
+          return restore.apply(this, args);
+        });
+
+        const result = await createIndexer().pruneBranchCatalogs({ idleDays: 30, apply: true });
+
+        expect(restores.mock.calls).toEqual([[["idle"]], [["idle-2"]]]);
+        expect(result.refused).toEqual(["idle", "idle-2"].map((key) => ({ key, reason: "became active or protected while pruning" })));
+        expect(keys(result.catalogs)).toEqual(["gone", "pr/42"]);
+        for (const key of ["idle", "idle-2"]) {
+          expect(catalogRows(key)).toBe(5);
+          expect(sidecarCount(key)).toBe(3);
+          expect(count(`SELECT COUNT(*) AS n FROM metadata WHERE key LIKE '%.${hashContent(key).slice(0, 24)}'`)).toBe(2);
+        }
+        expect(catalogRows("gone")).toBe(0);
+        expect(count("SELECT COUNT(*) AS n FROM metadata WHERE key LIKE 'prune.%'")).toBe(0);
+      });
+
+      it("finishes on the next run when it dies after removing sidecars", async () => {
+        seedStore();
+        addWorktree("idle", 40);
+        countCatalogsAsLarge();
+        vi.spyOn(CatalogRewrite.prototype, "commit").mockRejectedValueOnce(new Error("interrupted"));
+
+        await expect(createIndexer().pruneBranchCatalogs({ idleDays: 30, apply: true })).rejects.toThrow("interrupted");
+        for (const key of ["gone", "idle", "pr/42"]) {
+          expect(catalogRows(key)).toBe(5);
+          expect(sidecarCount(key)).toBe(0);
+        }
+        leaveDeadPruneOwner("66666666-6666-4666-8666-666666666666");
+
+        const retry = await createIndexer().pruneBranchCatalogs({ idleDays: 30, apply: true });
+        expect(keys(retry.catalogs)).toEqual(["gone", "idle", "pr/42"]);
+        expect(retry.gc).toMatchObject({ chunks: 3, symbols: 3 });
+        expect(count("SELECT COUNT(*) AS n FROM metadata WHERE key LIKE 'prune.%'")).toBe(0);
+      });
+
+      it("changes nothing when it is cancelled", async () => {
+        seedStore();
+        addWorktree("idle", 40);
+        countCatalogsAsLarge();
+        const controller = new AbortController();
+        const cancel = vi.spyOn(CatalogRewrite.prototype, "cancel");
+        afterRewriteStarts(() => controller.abort());
+
+        await expect(createIndexer().pruneBranchCatalogs({ idleDays: 30, apply: true, signal: controller.signal }))
+          .rejects.toThrow(OperationCancelledError);
+
+        expect(cancel).toHaveBeenCalledTimes(1);
+        for (const key of ["gone", "idle", "pr/42"]) {
+          expect(catalogRows(key)).toBe(5);
+          expect(sidecarCount(key)).toBe(3);
+        }
+        sql("BEGIN IMMEDIATE; ROLLBACK;");
+      });
+
+      it("still deletes rows without --idle-days", async () => {
+        seedStore();
+        countCatalogsAsLarge();
+        const start = vi.spyOn(CatalogRewrite.prototype, "start");
+        const result = await createIndexer().pruneBranchCatalogs({ apply: true });
+        expect(keys(result.catalogs)).toEqual(["gone", "pr/42"]);
+        expect(start).not.toHaveBeenCalled();
+      });
+
+      it("chooses a rewrite from a third of the rows, if the disk has room for it", async () => {
+        const branches = ["gone"];
+        vi.spyOn(CatalogRewrite, "estimate").mockResolvedValue({ keptRows: 200, bytes: 1024 ** 3 });
+        const plenty = async () => 1024 ** 4;
+        expect(await chooseCatalogRemoval(dbPath, branches, 100, plenty))
+          .toEqual({ rewrite: true, reason: "The selected catalogs hold 33% of the per-branch rows." });
+        expect(await chooseCatalogRemoval(dbPath, branches, 99, plenty)).toMatchObject({ rewrite: false });
+        expect(await chooseCatalogRemoval(dbPath, branches, 100, async () => 3 * 1024 ** 3)).toEqual({
+          rewrite: false,
+          reason: expect.stringMatching(/^Not enough disk space to rewrite the per-branch tables: it needs about 3\.3 GiB/),
+        });
+      });
     });
 
     it("shows idle and protected catalogs through the CLI", async () => {

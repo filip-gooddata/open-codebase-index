@@ -23,6 +23,11 @@ use std::time::Duration;
 
 use super::{has_schema_object, DbError, DbResult, SCHEMA_VERSION};
 
+mod catalog_rewrite;
+#[cfg(test)]
+mod catalog_rewrite_tests;
+pub use catalog_rewrite::*;
+
 /// How long a step waits for another process's write to finish.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -34,6 +39,9 @@ const CHECKPOINT_TIMEOUT: Duration = Duration::from_secs(2);
 const CACHE_KIB: i64 = 256 * 1024;
 
 const TARGET_INDEX: &str = "idx_branch_call_edges_target";
+const TARGET_INDEX_SQL: &str =
+    "CREATE INDEX idx_branch_call_edges_target ON branch_call_edges(branch, to_symbol_id)
+                WHERE to_symbol_id IS NOT NULL";
 
 struct RowidTable {
     name: &'static str,
@@ -132,25 +140,36 @@ fn check_schema_version(conn: &Connection) -> DbResult<()> {
     }
 }
 
+/// Puts this process's temporary files next to the store until `forget_temp_directory`.
+/// Neither may run inside a transaction.
+fn use_store_temp_directory(conn: &Connection, db_path: &Path) -> DbResult<()> {
+    let directory = db_path
+        .parent()
+        .and_then(Path::to_str)
+        .filter(|directory| !directory.is_empty())
+        .ok_or_else(|| DbError::Compact(String::from("the store path has no directory")))?;
+    conn.pragma_update(None, "temp_store_directory", directory)?;
+    Ok(())
+}
+
+fn forget_temp_directory(conn: &Connection) {
+    // Best effort: a leftover setting only names a directory SQLite falls back from.
+    let _ = conn.pragma_update(None, "temp_store_directory", "");
+}
+
 /// While it lives, SQLite puts this process's temporary files next to the store.
 struct TempFilesBeside<'conn>(&'conn Connection);
 
 impl<'conn> TempFilesBeside<'conn> {
     fn new(conn: &'conn Connection, db_path: &Path) -> DbResult<Self> {
-        let directory = db_path
-            .parent()
-            .and_then(Path::to_str)
-            .filter(|directory| !directory.is_empty())
-            .ok_or_else(|| DbError::Compact(String::from("the store path has no directory")))?;
-        conn.pragma_update(None, "temp_store_directory", directory)?;
+        use_store_temp_directory(conn, db_path)?;
         Ok(Self(conn))
     }
 }
 
 impl Drop for TempFilesBeside<'_> {
     fn drop(&mut self) {
-        // Best effort: a leftover setting only names a directory SQLite falls back from.
-        let _ = self.0.pragma_update(None, "temp_store_directory", "");
+        forget_temp_directory(self.0);
     }
 }
 
@@ -280,42 +299,64 @@ fn count_rows(conn: &Connection, table: &str) -> DbResult<i64> {
     )
 }
 
-fn rewrite_without_rowid(conn: &Connection, spec: &RowidTable) -> DbResult<i64> {
-    let RowidTable { name, key, .. } = spec;
-    let columns = {
-        let mut stmt = conn.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
-        let columns = stmt
-            .query_map(params![name], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        columns
-    };
-    if columns != ["branch", key] {
-        return Err(DbError::Compact(format!(
-            "{name} has columns this release does not know: {}",
-            columns.join(", ")
-        )));
+fn check_columns(conn: &Connection, table: &str, expected: &[&str]) -> DbResult<()> {
+    let mut stmt = conn.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
+    let columns = stmt
+        .query_map(params![table], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if columns == expected {
+        return Ok(());
     }
-    // DROP TABLE takes the table's own indexes and triggers along. Keep their
-    // exact text: `branch_call_edges_marker_is_current` compares one of them.
-    let dependents = {
-        let mut stmt = conn.prepare(
-            "SELECT type, name, sql FROM sqlite_master
-             WHERE tbl_name = ?1 AND type IN ('index', 'trigger') AND sql IS NOT NULL
-             ORDER BY rowid",
-        )?;
-        let rows = stmt
-            .query_map(params![name], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        rows
-    };
+    Err(DbError::Compact(format!(
+        "{table} has columns this release does not know: {}",
+        columns.join(", ")
+    )))
+}
 
-    let rows = count_rows(conn, name)?;
+/// An index or trigger that DROP TABLE takes along with its table.
+struct Dependent {
+    kind: String,
+    name: String,
+    sql: String,
+}
+
+/// The table's own indexes and triggers with their exact text, which
+/// `branch_call_edges_marker_is_current` compares for one of them.
+fn read_dependents(conn: &Connection, table: &str) -> DbResult<Vec<Dependent>> {
+    let mut stmt = conn.prepare(
+        "SELECT type, name, sql FROM sqlite_master
+         WHERE tbl_name = ?1 AND type IN ('index', 'trigger') AND sql IS NOT NULL
+         ORDER BY rowid",
+    )?;
+    let dependents = stmt
+        .query_map(params![table], |row| {
+            Ok(Dependent {
+                kind: row.get(0)?,
+                name: row.get(1)?,
+                sql: row.get(2)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(dependents)
+}
+
+fn restore_dependents(conn: &Connection, dependents: &[Dependent]) -> DbResult<()> {
+    for dependent in dependents {
+        conn.execute_batch(&dependent.sql)?;
+    }
+    for Dependent { kind, name, .. } in dependents {
+        if !has_schema_object(conn, kind, name)? {
+            return Err(DbError::Compact(format!(
+                "{kind} {name} was not recreated; nothing was changed"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Creates the empty `{name}_compact`.
+fn create_without_rowid(conn: &Connection, spec: &RowidTable) -> DbResult<()> {
+    let RowidTable { name, key, .. } = spec;
     // The rename commits with the copy, so only another program could leave this name.
     conn.execute_batch(&format!(
         "DROP TABLE IF EXISTS {name}_compact;
@@ -325,6 +366,17 @@ fn rewrite_without_rowid(conn: &Connection, spec: &RowidTable) -> DbResult<i64> 
                 PRIMARY KEY (branch, {key})
             ) WITHOUT ROWID;"
     ))?;
+    Ok(())
+}
+
+fn rewrite_without_rowid(conn: &Connection, spec: &RowidTable) -> DbResult<i64> {
+    let RowidTable { name, key, .. } = spec;
+    check_columns(conn, name, &["branch", key])?;
+    let mut dependents = read_dependents(conn, name)?;
+    dependents.retain(|dependent| Some(dependent.name.as_str()) != spec.redundant_index);
+
+    let rows = count_rows(conn, name)?;
+    create_without_rowid(conn, spec)?;
     conn.execute(
         &format!(
             "INSERT INTO {name}_compact (branch, {key}) SELECT branch, {key} FROM {name} ORDER BY branch, {key}"
@@ -341,20 +393,7 @@ fn rewrite_without_rowid(conn: &Connection, spec: &RowidTable) -> DbResult<i64> 
     conn.execute_batch(&format!(
         "DROP TABLE {name}; ALTER TABLE {name}_compact RENAME TO {name};"
     ))?;
-    for (_, dependent, sql) in &dependents {
-        if Some(dependent.as_str()) != spec.redundant_index {
-            conn.execute_batch(sql)?;
-        }
-    }
-    for (kind, dependent, _) in &dependents {
-        if Some(dependent.as_str()) != spec.redundant_index
-            && !has_schema_object(conn, kind, dependent)?
-        {
-            return Err(DbError::Compact(format!(
-                "{kind} {dependent} was not recreated; nothing was changed"
-            )));
-        }
-    }
+    restore_dependents(conn, &dependents)?;
     Ok(rows)
 }
 
@@ -383,11 +422,7 @@ pub fn compact_membership_table(db_path: &Path, table: &str) -> DbResult<Option<
                 count_rows(&tx, table)?
             }
             None => {
-                tx.execute_batch(&format!(
-                    "DROP INDEX {TARGET_INDEX};
-                     CREATE INDEX {TARGET_INDEX} ON branch_call_edges(branch, to_symbol_id)
-                         WHERE to_symbol_id IS NOT NULL;"
-                ))?;
+                tx.execute_batch(&format!("DROP INDEX {TARGET_INDEX}; {TARGET_INDEX_SQL};"))?;
                 count_rows(&tx, table)?
             }
         };

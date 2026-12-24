@@ -11,7 +11,7 @@ type StoreWork<T> = Box<dyn FnOnce() -> db::DbResult<T> + Send>;
 pub struct StoreTask<T: Send + 'static>(Option<StoreWork<T>>);
 
 impl<T: Send + 'static> StoreTask<T> {
-    fn spawn(work: impl FnOnce() -> db::DbResult<T> + Send + 'static) -> AsyncTask<Self>
+    pub(super) fn spawn(work: impl FnOnce() -> db::DbResult<T> + Send + 'static) -> AsyncTask<Self>
     where
         T: ToNapiValue + TypeName,
     {

@@ -6,10 +6,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { parseConfig } from "../src/config/schema.js";
 import { BRANCH_PRUNE_ORPHAN_GC_PENDING_KEY } from "../src/indexer/branch-prune.js";
-import { applyStoreCompact } from "../src/indexer/compact.js";
+import { applyStoreCompact } from "../src/indexer/store-rewrite/compact.js";
 import { Indexer } from "../src/indexer/index.js";
 import { acquireIndexLock, IndexLockContentionError, releaseIndexLock } from "../src/indexer/index-lock.js";
 import { Database } from "../src/native/index.js";
+import { restoreRowidLayout } from "./helpers/rowid-layout.js";
 
 const config = parseConfig({
   embeddingProvider: "custom",
@@ -66,25 +67,8 @@ describe("Indexer.compactStore", () => {
   /** A store with rows on two branches, in the rowid layout earlier releases created. */
   function seedOldStore(): void {
     new Database(dbPath).close();
-    const rowidTable = (table: string, key: string): string => `
-      DROP TABLE ${table};
-      CREATE TABLE ${table} (branch TEXT NOT NULL, ${key} TEXT NOT NULL, PRIMARY KEY (branch, ${key}));`;
-    const reader = new DatabaseSync(dbPath, { readOnly: true });
-    const triggers = reader
-      .prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'branch_symbols' ORDER BY rowid")
-      .all() as Array<{ sql: string }>;
-    reader.close();
+    restoreRowidLayout(dbPath);
     sql(`
-      ${rowidTable("branch_chunks", "chunk_id")}
-      CREATE INDEX idx_branch_chunks_branch ON branch_chunks(branch);
-      CREATE INDEX idx_branch_chunks_chunk_id ON branch_chunks(chunk_id);
-      ${rowidTable("branch_symbols", "symbol_id")}
-      CREATE INDEX idx_branch_symbols_branch ON branch_symbols(branch);
-      CREATE INDEX idx_branch_symbols_symbol_id ON branch_symbols(symbol_id);
-      ${triggers.map((trigger) => `${trigger.sql};`).join("\n")}
-      ${rowidTable("branch_call_edges_pending_gc", "edge_id")}
-      DROP INDEX idx_branch_call_edges_target;
-      CREATE INDEX idx_branch_call_edges_target ON branch_call_edges(branch, to_symbol_id);
       WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 999)
         INSERT INTO chunks (chunk_id, content_hash, file_path, start_line, end_line, language)
         SELECT 'c' || i, 'h' || i, 'a.ts', i, i, 'typescript' FROM n;

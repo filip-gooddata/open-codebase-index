@@ -61,7 +61,7 @@ import {
 import { getChunkGitBlame, type GitBlameMetadata } from "./git-blame.js";
 import { applyBranchPrune, applyIdleBranchPrune, BRANCH_PRUNE_ORPHAN_GC_PENDING_KEY, BRANCH_SEED_METADATA_PREFIXES, catalogSidecarNames, collectBranchPruneOrphans, planBranchPrune, readRecordedIdleActivity, withoutLiveCatalogs, type BranchPrunePlan, type BranchPruneResult } from "./branch-prune.js";
 import { idleCutoff, surveyIdleCatalogs, type IdleCatalogSurvey } from "./prune/idle-catalogs.js";
-import { applyStoreCompact, planStoreCompact, type StoreCompactResult } from "./compact.js";
+import { applyStoreCompact, planStoreCompact, type StoreCompactResult } from "./store-rewrite/compact.js";
 import {
   computeSymbolId,
   FallbackView,
@@ -2356,7 +2356,7 @@ export class Indexer {
    * Remove branch catalogs no checked-out worktree uses. Apply holds the index
    * lock and commits only after a fresh worktree read still finds them unused.
    * With idleDays it also takes catalogs whose every worktree is that long idle,
-   * in several transactions that each repeat the check.
+   * in several transactions or one rewrite, each of which repeats the check.
    */
   async pruneBranchCatalogs(
     options: { keys?: readonly string[]; apply?: boolean; idleDays?: number; signal?: AbortSignal } = {},
@@ -2427,6 +2427,7 @@ export class Indexer {
       const result = (
         applied: Awaited<ReturnType<typeof applyBranchPrune>> | null,
         gc: BranchPruneResult["gc"] = null,
+        method?: NonNullable<BranchPruneResult["idle"]>["method"],
       ): BranchPruneResult => ({
         applied: applied?.applied === true,
         indexPath: this.indexPath,
@@ -2437,7 +2438,7 @@ export class Indexer {
         removed: applied?.applied ? applied.removed : null,
         gc: applied?.applied ? applied.gc : gc,
         elapsedMs: Date.now() - startedAt,
-        ...(idleDays !== undefined && { idle: { days: idleDays, protected: plan.protected } }),
+        ...(idleDays !== undefined && { idle: { days: idleDays, protected: plan.protected, ...(method && { method }) } }),
       });
       // A refused explicit key means the request was wrong: apply none of it, and
       // leave the store unopened for writing unless an interrupted prune needs it.
@@ -2452,9 +2453,9 @@ export class Indexer {
 
         if (idleDays !== undefined) {
           const pruned = await applyIdleBranchPrune(database, plan, async () =>
-            new Set((await surveyIdle(idleDays, recordedActivity)).protectedKeys.keys()));
+            new Set((await surveyIdle(idleDays, recordedActivity)).protectedKeys.keys()), { dbPath, signal: options.signal });
           plan = { ...plan, refused: pruned.refused };
-          return result(pruned.applied);
+          return result(pruned.applied, null, pruned.method);
         }
 
         // Git takes no index lock to check out a worktree, so the deletes commit

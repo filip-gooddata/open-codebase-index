@@ -312,6 +312,12 @@ export interface MembershipTableLayout {
   estimatedBytes: number;
 }
 
+export interface CatalogRewriteEstimate {
+  keptRows: number;
+  /** About the size of the new tables with their indexes. */
+  bytes: number;
+}
+
 export interface StoreLayout {
   pageSize: number;
   pageCount: number;

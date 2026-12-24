@@ -7,6 +7,7 @@ export type {
   ApiUsageExtractionData,
   CallEdgeData,
   CallSiteData,
+  CatalogRewriteEstimate,
   CentralityData,
   ChunkData,
   ChunkMetadata,
@@ -60,5 +61,6 @@ export {
 
 export { VectorIntegrityError, VectorStore } from "./vector-store.js";
 export { InvertedIndex } from "./inverted-index.js";
+export { CatalogRewrite, readStoreAhead } from "./catalog-rewrite.js";
 export { compactMembershipTable, inspectStoreLayout, truncateStoreWal, vacuumStore } from "./compact.js";
 export { Database } from "./database.js";

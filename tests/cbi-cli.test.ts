@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { formatVectorRepairResult, parseCbiCommandArgs, runCbiCli, STATUS_UNREADABLE_EXIT_CODE } from "../src/adapters/cbi.js";
-import type { StoreCompactResult } from "../src/indexer/compact.js";
+import type { StoreCompactResult } from "../src/indexer/store-rewrite/compact.js";
 import type { VectorRepairResult } from "../src/indexer/index.js";
 
 describe("ocbi CLI (with cbi compatibility alias)", () => {

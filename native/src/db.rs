@@ -7,10 +7,14 @@ mod branch_prune;
 mod call_graph;
 #[cfg(test)]
 mod cleanup_scaling_tests;
+mod compact;
+#[cfg(test)]
+mod compact_tests;
 #[cfg(test)]
 mod refresh_gc_tests;
 pub use branch_prune::*;
 pub use call_graph::*;
+pub use compact::*;
 
 #[derive(Error, Debug)]
 pub enum DbError {
@@ -22,6 +26,8 @@ pub enum DbError {
     ReadOnlySchema(String),
     #[error("Invalid transaction state: {0}")]
     TransactionState(String),
+    #[error("Cannot compact the store: {0}")]
+    Compact(String),
 }
 
 pub type DbResult<T> = Result<T, DbError>;
@@ -298,6 +304,9 @@ fn ensure_branch_call_edges(conn: &Connection) -> DbResult<()> {
         let creates_queue = !has_branch_call_edges_pending_gc(conn)?;
         conn.execute_batch(
             r#"
+            -- 0.38.2-gd.4 to gd.19 drain the queue with `DELETE FROM <table>
+            -- WHERE rowid IN (...)`, so branch_call_edges and
+            -- branch_call_edges_stale have to stay rowid tables.
             CREATE TABLE IF NOT EXISTS branch_call_edges (
                 branch TEXT NOT NULL,
                 edge_id TEXT NOT NULL,
@@ -306,7 +315,8 @@ fn ensure_branch_call_edges(conn: &Connection) -> DbResult<()> {
                 PRIMARY KEY (branch, edge_id)
             );
             CREATE INDEX IF NOT EXISTS idx_branch_call_edges_edge ON branch_call_edges(edge_id);
-            CREATE INDEX IF NOT EXISTS idx_branch_call_edges_target ON branch_call_edges(branch, to_symbol_id);
+            CREATE INDEX IF NOT EXISTS idx_branch_call_edges_target ON branch_call_edges(branch, to_symbol_id)
+                WHERE to_symbol_id IS NOT NULL;
             CREATE TABLE IF NOT EXISTS branch_call_edges_stale (
                 branch TEXT NOT NULL,
                 edge_id TEXT NOT NULL,
@@ -350,7 +360,7 @@ fn ensure_branch_call_edges(conn: &Connection) -> DbResult<()> {
                 branch TEXT NOT NULL,
                 edge_id TEXT NOT NULL,
                 PRIMARY KEY (branch, edge_id)
-            );
+            ) WITHOUT ROWID;
             DROP TRIGGER IF EXISTS branch_call_edges_edge_deleted;
             CREATE TRIGGER branch_call_edges_edge_deleted
             AFTER DELETE ON call_edges
@@ -499,19 +509,19 @@ fn migrate_schema(conn: &Connection, from_version: i32) -> DbResult<()> {
                 source_text TEXT
             );
 
-            -- Branch catalog: which chunks exist on which branch
+            -- Branch catalog: which chunks exist on which branch. Older stores
+            -- keep it as a rowid table until `ocbi compact`; see compact.rs.
             CREATE TABLE IF NOT EXISTS branch_chunks (
                 branch TEXT NOT NULL,
                 chunk_id TEXT NOT NULL,
                 PRIMARY KEY (branch, chunk_id)
-            );
+            ) WITHOUT ROWID;
 
             -- Indexes for fast lookups
             CREATE INDEX IF NOT EXISTS idx_chunks_content_hash ON chunks(content_hash);
             CREATE INDEX IF NOT EXISTS idx_chunks_file_path ON chunks(file_path);
             CREATE INDEX IF NOT EXISTS idx_chunks_name ON chunks(name);
             CREATE INDEX IF NOT EXISTS idx_chunks_name_lower ON chunks(lower(name));
-            CREATE INDEX IF NOT EXISTS idx_branch_chunks_branch ON branch_chunks(branch);
             CREATE INDEX IF NOT EXISTS idx_branch_chunks_chunk_id ON branch_chunks(chunk_id);
             "#,
         )?;
@@ -559,7 +569,7 @@ fn migrate_schema(conn: &Connection, from_version: i32) -> DbResult<()> {
                 branch TEXT NOT NULL,
                 symbol_id TEXT NOT NULL,
                 PRIMARY KEY (branch, symbol_id)
-            );
+            ) WITHOUT ROWID;
 
             -- Indexes
             CREATE INDEX IF NOT EXISTS idx_symbols_file_path ON symbols(file_path);
@@ -567,7 +577,6 @@ fn migrate_schema(conn: &Connection, from_version: i32) -> DbResult<()> {
             CREATE INDEX IF NOT EXISTS idx_call_edges_from ON call_edges(from_symbol_id);
             CREATE INDEX IF NOT EXISTS idx_call_edges_to ON call_edges(to_symbol_id);
             CREATE INDEX IF NOT EXISTS idx_call_edges_target_name ON call_edges(target_name);
-            CREATE INDEX IF NOT EXISTS idx_branch_symbols_branch ON branch_symbols(branch);
             CREATE INDEX IF NOT EXISTS idx_branch_symbols_symbol_id ON branch_symbols(symbol_id);
             "#,
         )?;
@@ -4995,7 +5004,7 @@ mod tests {
 
         // Only the (branch, id) primary keys, as a writer without the branch indexes leaves.
         conn.execute_batch(
-            "DROP INDEX idx_branch_chunks_branch; DROP INDEX idx_branch_symbols_branch;",
+            "DROP INDEX IF EXISTS idx_branch_chunks_branch; DROP INDEX IF EXISTS idx_branch_symbols_branch;",
         )
         .unwrap();
         assert_get_all_branches_seeks(&conn, "primary keys only");

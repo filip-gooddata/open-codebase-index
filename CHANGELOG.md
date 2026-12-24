@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `ocbi compact` makes the database of a store with many branches smaller. It rewrites the per-branch tables of an existing store into the layout new stores now get, without changing any indexed data. It is a dry run that shows sizes and layout until you add `--apply`; `--vacuum` then shrinks the database file and needs about twice the live data in free disk space. Opening a store never rewrites it. The schema version is unchanged, so 0.38.2-gd.18 and gd.19 sessions keep working on a rewritten store, also while it is being rewritten.
+
+### Changed
+
+- New stores keep `branch_chunks` and `branch_symbols` as `WITHOUT ROWID` tables without the redundant branch indexes, and index only the call edges that have a target by target.
+
 ## [0.38.2-gd.19] - 2026-12-23
 
 Fork release on top of 0.38.2-gd.18. Existing stores stay readable and no forced rebuild is needed. The native module changed.

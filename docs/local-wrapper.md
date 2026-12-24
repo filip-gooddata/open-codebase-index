@@ -232,6 +232,9 @@ in step 2. Restarting every agent session after step 2 gets there. Then:
   `<node> $OCBI_HOME/pkg/node_modules/open-codebase-index/dist/cbi.js prune`. The post-checkout
   hook logs the count once a day and notifies past `OCBI_STALE_THRESHOLD` (15) when installed
   with `--stale-notify`. Stale catalogs never need a rebuild.
+- `ocbi compact --apply --vacuum` makes the database of a store created by 0.38.2-gd.19 or earlier
+  smaller without a rebuild; see [Human CLI](installation.md#human-cli). Run it after a prune, when
+  no index run is due: it holds the index lock for minutes on a store of several gigabytes.
 - A full rebuild is needed only when `ocbi status` reports the store's `compatibility` as
   incompatible: its embeddings come from another provider, model or dimension count (after
   changing `embeddingProvider` or `embeddingModel`), or a release changed a store format (the

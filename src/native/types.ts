@@ -302,6 +302,23 @@ export interface BranchCatalogPrune {
   metadata: number;
 }
 
+export interface MembershipTableLayout {
+  name: string;
+  withoutRowid: boolean;
+  needsCompaction: boolean;
+  /** The table with all its indexes. */
+  bytes: number;
+  /** About what `bytes` becomes once rewritten. */
+  estimatedBytes: number;
+}
+
+export interface StoreLayout {
+  pageSize: number;
+  pageCount: number;
+  freePages: number;
+  tables: MembershipTableLayout[];
+}
+
 export interface BranchDelta {
   added: string[];
   removed: string[];

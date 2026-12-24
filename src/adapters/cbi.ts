@@ -12,6 +12,7 @@ import { parseConfig } from "../config/schema.js";
 import { resolveDefaultProjectRoot } from "../git/index.js";
 import type { WorkspaceStatusResult } from "../tools/workspace-status.js";
 import type { BranchPruneResult } from "../indexer/branch-prune.js";
+import type { StoreCompactResult } from "../indexer/compact.js";
 import type { VectorRepairResult } from "../indexer/index.js";
 import type { BreakIndexLockResult, IndexLockEntry } from "../indexer/index-lock.js";
 import { FRESH_INDEX_LOCK_MS } from "../indexer/index-lock.js";
@@ -41,6 +42,11 @@ export interface CbiDeps {
     host: HostMode,
     options: { keys?: readonly string[]; apply: boolean },
   ) => Promise<BranchPruneResult>;
+  runCompact?: (
+    projectRoot: string,
+    host: HostMode,
+    options: { apply: boolean; vacuum: boolean },
+  ) => Promise<StoreCompactResult>;
   runRepair?: (
     projectRoot: string,
     host: HostMode,
@@ -67,6 +73,7 @@ export interface CbiCommandArgs {
   apply: boolean;
   force: boolean;
   allowPartial: boolean;
+  vacuum: boolean;
 }
 
 function printUsage(output: TextSink): void {
@@ -81,6 +88,9 @@ Commands:
   impact --working-tree [--json]  Inspect current indexed working-tree file impact
   prune [<catalog-key>...] [--apply] [--json]
                                   Remove branch catalogs no checked-out worktree uses (dry run unless --apply)
+  compact [--apply] [--vacuum] [--json]
+                                  Rewrite the branch tables of an older store into a smaller layout
+                                  (dry run unless --apply); --vacuum then shrinks the database file
   index [options]                 Create or refresh the index
   unlock [<index-path>] [--force] [--json]
                                   Inspect and clear a stale index lock automatic recovery refused
@@ -116,6 +126,10 @@ function printCommandUsage(output: TextSink, command: string): void {
       + "afterwards, 1 otherwise.",
     impact: "Usage: ocbi impact --working-tree [--json] [--project <path>] [--host <mode>] [--config <path>]",
     prune: "Usage: ocbi prune [<catalog-key>...] [--apply] [--json] [--project <path>] [--host <mode>] [--config <path>]",
+    compact: "Usage: ocbi compact [--apply] [--vacuum] [--json] [--project <path>] [--host <mode>] [--config <path>]\n"
+      + "Shows the size and layout of the per-branch tables. --apply rewrites those in the older layout, one at a\n"
+      + "time, under the index lock. --vacuum, which needs --apply, then shrinks the database file; it needs about\n"
+      + "twice the live data in free disk space. No indexed data changes. Exits 1 when the run stopped early.",
     unlock: "Usage: ocbi unlock [<index-path>] [--force] [--json] [--project <path>] [--host <mode>]\n"
       + "Shows the index lock and clears it when its owner has exited. Never clears a lock whose owner is running on\n"
       + "this machine. An owner on another machine, an unreadable lock record, or a lock updated in the last 15 minutes\n"
@@ -150,6 +164,7 @@ export function parseCbiCommandArgs(command: string, args: string[], cwd: string
   let apply = false;
   let force = false;
   let allowPartial = false;
+  let vacuum = false;
   const positionals: string[] = [];
 
   for (let index = 0; index < args.length; index += 1) {
@@ -163,6 +178,11 @@ export function parseCbiCommandArgs(command: string, args: string[], cwd: string
       apply = true;
       continue;
     }
+    if (command === "compact" && (arg === "--apply" || arg === "--vacuum")) {
+      if (arg === "--apply") apply = true;
+      else vacuum = true;
+      continue;
+    }
     if (command === "unlock" && arg === "--force") {
       force = true;
       continue;
@@ -171,7 +191,7 @@ export function parseCbiCommandArgs(command: string, args: string[], cwd: string
       allowPartial = true;
       continue;
     }
-    if ((command === "status" || command === "impact" || command === "prune" || command === "unlock" || command === "repair") && arg === "--json") {
+    if ((command === "status" || command === "impact" || command === "prune" || command === "unlock" || command === "repair" || command === "compact") && arg === "--json") {
       json = true;
       continue;
     }
@@ -215,7 +235,7 @@ export function parseCbiCommandArgs(command: string, args: string[], cwd: string
     positionals.push(arg);
   }
 
-  return { project: project ?? resolveDefaultProjectRoot(cwd), host, config, limit, filePath, positionals, checkFreshness, workingTree, json, apply, force, allowPartial };
+  return { project: project ?? resolveDefaultProjectRoot(cwd), host, config, limit, filePath, positionals, checkFreshness, workingTree, json, apply, force, allowPartial, vacuum };
 }
 
 async function initializeFromConfig(args: CbiCommandArgs, deps: CbiDeps): Promise<void> {
@@ -260,7 +280,7 @@ export async function runCbiCli(argv: string[], cwd: string, deps: CbiDeps = {})
     return 0;
   }
 
-  if (!["status", "impact", "prune", "index", "unlock", "repair", "search", "definition", "graph", "workspace"].includes(command)) {
+  if (!["status", "impact", "prune", "compact", "index", "unlock", "repair", "search", "definition", "graph", "workspace"].includes(command)) {
     stderr(`Unknown command: ${command}`);
     printUsage(stderr);
     return 1;
@@ -365,6 +385,27 @@ export async function runCbiCli(argv: string[], cwd: string, deps: CbiDeps = {})
       const { formatBranchPruneResult } = await import("../indexer/branch-prune.js");
       stdout(args.json ? JSON.stringify(result, null, 2) : formatBranchPruneResult(result));
       return result.refused.length > 0 ? 1 : 0;
+    }
+    if (command === "compact") {
+      requirePositionals(args, command, 0);
+      if (args.vacuum && !args.apply) throw new Error("--vacuum requires --apply.");
+      const run = deps.runCompact ?? (async (root, hostMode, options) => {
+        // Static imports would load the native code runtime for help/history-only CLI use.
+        const { compactStore } = await import("../tools/operations.js");
+        return compactStore(root, hostMode, options);
+      });
+      let result: StoreCompactResult;
+      try {
+        result = await run(args.project, args.host, { apply: args.apply, vacuum: args.vacuum });
+      } catch (error) {
+        const { isIndexLockContentionError } = await import("../indexer/index-lock.js");
+        if (!isIndexLockContentionError(error)) throw error;
+        stderr(`INDEX_BUSY: another index operation holds the store; run compact again when it finishes. ${error.message}`);
+        return 1;
+      }
+      const { formatStoreCompactResult } = await import("../indexer/compact.js");
+      (result.stopped === null ? stdout : stderr)(args.json ? JSON.stringify(result, null, 2) : formatStoreCompactResult(result));
+      return result.stopped === null ? 0 : 1;
     }
     if (command === "impact") {
       // Static imports would load the native code runtime for help/history-only CLI use.

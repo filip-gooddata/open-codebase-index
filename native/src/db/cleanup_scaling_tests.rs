@@ -669,7 +669,8 @@ fn queued_by_membership_deletes(gd12: bool) -> Vec<Vec<(String, String)>> {
          DELETE FROM branch_call_edges_stale WHERE branch = 'b3';
          DELETE FROM branch_call_edges WHERE branch = 'b2' AND rowid % 3 = 0;
          DELETE FROM call_edges WHERE rowid % 11 = 0;
-         DELETE FROM branch_symbols WHERE branch = 'b1' AND rowid % 13 = 0;
+         DELETE FROM branch_symbols WHERE branch = 'b1' AND symbol_id IN (
+             SELECT symbol_id FROM branch_symbols WHERE branch = 'b1' ORDER BY symbol_id LIMIT 9);
          DELETE FROM branch_call_edges_pending_gc;",
     )
     .unwrap();

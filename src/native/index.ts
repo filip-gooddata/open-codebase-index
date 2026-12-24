@@ -16,6 +16,7 @@ export type {
   CommunityRelationshipData,
   DatabaseStats,
   IndexPresence,
+  MembershipTableLayout,
   OrphanGcCounts,
   DynamicBatchOptions,
   FileInput,
@@ -29,6 +30,7 @@ export type {
   PathHopData,
   ReachabilityData,
   SearchResult,
+  StoreLayout,
   SymbolData,
   CallType,
   Confidence,
@@ -58,4 +60,5 @@ export {
 
 export { VectorIntegrityError, VectorStore } from "./vector-store.js";
 export { InvertedIndex } from "./inverted-index.js";
+export { compactMembershipTable, inspectStoreLayout, truncateStoreWal, vacuumStore } from "./compact.js";
 export { Database } from "./database.js";

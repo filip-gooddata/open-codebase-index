@@ -11,6 +11,7 @@ import { resetRepositoryRoutesForTests } from "../src/config/repository-route.js
 import { parseConfig } from "../src/config/schema.js";
 import { parseWorktreeList } from "../src/git/worktree-catalogs.js";
 import { batchBranchPruneCatalogs, BRANCH_PRUNE_ORPHAN_GC_PENDING_KEY, planBranchPrune } from "../src/indexer/branch-prune.js";
+import type { HostMode } from "../src/config/host.js";
 import { Indexer } from "../src/indexer/index.js";
 import { acquireIndexLock, IndexLockContentionError, releaseIndexLock } from "../src/indexer/index-lock.js";
 import { CatalogRewrite, Database, hashContent, inspectStoreLayout } from "../src/native/index.js";
@@ -682,29 +683,82 @@ describe("Indexer.pruneBranchCatalogs", () => {
       expect(result.idle?.protected).toContainEqual(expect.objectContaining({ key: "idle", reason: "active worktree", idleDays: 0 }));
     });
 
-    it.each([
-      { autoIndex: false, watchFiles: false, reason: expect.stringContaining("activity unknown, treated as active: an open session") },
-      { autoIndex: true, watchFiles: false, reason: "active worktree" },
-    ])("keeps the catalog under an open session with autoIndex $autoIndex and watchFiles $watchFiles", async ({ autoIndex, watchFiles, reason }) => {
-      seedStore();
-      configureSessions({ autoIndex, watchFiles });
-      const checkout = addWorktree("idle", 40);
-      const server = createMcpServer(checkout, parseConfig({
+    function openSession(checkout: string, host: HostMode, indexing: { autoIndex: boolean; watchFiles: boolean }) {
+      return createMcpServer(checkout, parseConfig({
         embeddingProvider: "custom",
         customProvider: { baseUrl: "http://localhost:11434/v1", model: "mock-model", dimensions: 8 },
-        indexing: { autoIndex, watchFiles, autoIndexOnStartup: false, autoGc: false },
-      }), "opencode");
+        indexing: { ...indexing, autoIndexOnStartup: false, autoGc: false },
+      }), host);
+    }
+
+    const hasLease = () => fs.readdirSync(indexPath).some((name) => name.endsWith(".lease"));
+
+    async function expectIdleKept(reason: unknown = "active worktree"): Promise<void> {
+      const result = await createIndexer().pruneBranchCatalogs({ idleDays: 30, apply: true });
+      expect(keys(result.catalogs)).toEqual(["gone", "pr/42"]);
+      expect(result.idle?.protected).toContainEqual(expect.objectContaining({ key: "idle", reason }));
+      expect(catalogRows("idle")).toBe(5);
+    }
+
+    // The prune reads autoIndex: true from disk; a session of another host, or one
+    // started with --config, can run with other settings and then takes no lease.
+    it.each([
+      { host: "opencode", autoIndex: false },
+      { host: "opencode", autoIndex: true },
+      { host: "codex", autoIndex: false },
+    ] as const)("keeps the catalog under an open $host session with autoIndex $autoIndex", async ({ host, autoIndex }) => {
+      seedStore();
+      const checkout = addWorktree("idle", 40);
+      const server = openSession(checkout, host, { autoIndex, watchFiles: false });
       try {
-        if (autoIndex) await vi.waitFor(() => expect(fs.readdirSync(indexPath).some((name) => name.endsWith(".lease"))).toBe(true));
-
-        const result = await createIndexer().pruneBranchCatalogs({ idleDays: 30, apply: true });
-
-        expect(keys(result.catalogs)).toEqual(["gone", "pr/42"]);
-        expect(result.idle?.protected).toContainEqual(expect.objectContaining({ key: "idle", reason }));
-        expect(catalogRows("idle")).toBe(5);
+        if (autoIndex) await vi.waitFor(() => expect(hasLease()).toBe(true));
+        else expect(hasLease()).toBe(false);
+        await expectIdleKept();
       } finally {
         await server.close();
-        await stopBackgroundWorker(checkout, "opencode");
+        await stopBackgroundWorker(checkout, host);
+      }
+    });
+
+    it("keeps the catalog of a session whose sleeping engine gave up its lease, until that is long ago", async () => {
+      seedStore();
+      const checkout = addWorktree("idle", 40);
+      const server = openSession(checkout, "opencode", { autoIndex: true, watchFiles: false });
+      await vi.waitFor(() => expect(hasLease()).toBe(true));
+      await server.close();
+      await stopBackgroundWorker(checkout, "opencode", true);
+      expect(hasLease()).toBe(false);
+      await expectIdleKept();
+
+      const notes = path.join(indexPath, "session-activity");
+      age(fs.readdirSync(notes).map((name) => path.join(notes, name)), 35);
+      const result = await createIndexer().pruneBranchCatalogs({ idleDays: 30 });
+      expect(result.catalogs.find(({ key }) => key === "idle")?.idle).toMatchObject({ idleDays: 35 });
+    });
+
+    it("keeps the catalog without a session note when a host that uses the store takes no lease", async () => {
+      seedStore();
+      addWorktree("idle", 40);
+      configureSessions({ autoIndex: false, watchFiles: false });
+      await expectIdleKept(expect.stringContaining("activity unknown, treated as active: an open session"));
+    });
+
+    it("checks the settings of every host that uses the store", async () => {
+      seedStore();
+      addWorktree("idle", 40);
+      fs.writeFileSync(path.join(repo, ".opencode", "codebase-index.json"), "{}");
+      const home = path.join(tempDir, "home");
+      for (const [file, watchFiles] of [[".config/opencode/codebase-index.json", true], [".config/codebase-index/config.json", false]] as const) {
+        fs.mkdirSync(path.dirname(path.join(home, file)), { recursive: true });
+        fs.writeFileSync(path.join(home, file), JSON.stringify({ indexing: { autoIndex: false, watchFiles } }));
+      }
+      vi.stubEnv("HOME", home);
+      vi.stubEnv("USERPROFILE", home);
+      vi.stubEnv("XDG_CONFIG_HOME", path.join(home, ".config"));
+      try {
+        await expectIdleKept(expect.stringContaining("activity unknown, treated as active: an open session"));
+      } finally {
+        vi.unstubAllEnvs();
       }
     });
 

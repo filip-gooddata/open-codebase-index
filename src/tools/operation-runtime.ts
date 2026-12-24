@@ -15,6 +15,7 @@ import {
 import { countContextTokens } from "./utils.js";
 import { loadRuntimeConfig } from "./config-state.js";
 import { AutoIndexRetrievalUnavailableError, getRetrievalScope, type RetrievalSource } from "./retrieval-fallback.js";
+import { recordSessionActivity, trackOpenSession } from "../utils/session-activity.js";
 import { throwIfOperationAborted } from "../utils/operation-control.js";
 
 export type IndexerCacheKey = `${HostMode}::${string}`;
@@ -153,6 +154,7 @@ export function initializeTools(
   options: InitializeToolsOptions = {},
 ): void {
   defaultProjectRoots.set(host, projectRoot);
+  trackOpenSession(projectRoot, config.scope, host);
   const key = getIndexerCacheKey(projectRoot, host);
   if (options.preserveManagedWorker === true && isBackgroundWorkerManaged(projectRoot, host) && indexerCache.has(key)) {
     // A later in-process server must not replace state owned by the worker.
@@ -212,6 +214,7 @@ export async function ensureAutoIndexReadyForRetrieval(
   throwIfOperationAborted(control?.signal);
   const root = getProjectRoot(projectRoot, host);
   getIndexerForProject(root, host);
+  recordSessionActivity(root, getRuntimeConfigForProject(root, host).scope, host);
   const scope = options.allowFallback === false ? undefined : getRetrievalScope();
   const source = await (scope
     ? scope.resolve(getIndexerCacheKey(root, host), () => openRetrievalSource(root, host, control, true))

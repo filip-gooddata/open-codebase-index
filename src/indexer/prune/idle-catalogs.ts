@@ -8,6 +8,7 @@ import { getBaseBranch, getBranchOrDefault, resolveGitDir } from "../../git/inde
 import { resolveRepositoryLayout, type RepositoryLayout } from "../../git/layout.js";
 import { listWorktreeCatalogs } from "../../git/worktree-catalogs.js";
 import { readBackgroundWorkerActivity } from "../../utils/background-worker.js";
+import { readSessionActivity } from "../../utils/session-activity.js";
 import { canonicalizePathForComparison } from "../../utils/canonical-path.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -35,7 +36,12 @@ export interface IdleCatalogSurvey {
 export interface IdleCatalogSurveyInput {
   projectRoot: string;
   indexPath: string;
-  /** Whether an open session in this checkout holds a background-worker lease. */
+  /** Where sessions keep leases and activity notes; differs from indexPath in structural mode. */
+  sessionIndexPath: string;
+  /**
+   * Whether every session of this checkout takes a background-worker lease. Decides only
+   * when none ever noted its activity, which 0.38.2-gd.19 and earlier do not do.
+   */
   sessionsTakeLease: (checkoutPath: string) => boolean;
   /** Worktrees whose last activity is at or before this time are idle. */
   cutoffMs: number;
@@ -98,12 +104,14 @@ function readActivity(
     if (indexedMs === undefined) return { unknown: "no record of its last index run" };
     times.push(indexedMs, ...sidecars.filter((time) => time !== undefined));
 
-    const sessionMs = readBackgroundWorkerActivity(input.indexPath, worktree.path);
-    if (sessionMs !== null) times.push(sessionMs);
+    const sessionTimes = [
+      readBackgroundWorkerActivity(input.sessionIndexPath, worktree.path),
+      readSessionActivity(input.sessionIndexPath, worktree.path),
+    ].filter((time) => time !== null);
+    times.push(...sessionTimes);
     const lastActivityMs = Math.max(...times);
     if (!Number.isFinite(lastActivityMs)) return { unknown: "unreadable timestamps" };
-    // Only a session that indexes or watches takes a lease, so elsewhere a missing one proves nothing.
-    if (sessionMs === null && lastActivityMs <= input.cutoffMs && !input.sessionsTakeLease(worktree.path)) {
+    if (sessionTimes.length === 0 && lastActivityMs <= input.cutoffMs && !input.sessionsTakeLease(worktree.path)) {
       return { unknown: "an open session leaves no trace while automatic indexing and file watching are off" };
     }
     return { lastActivityMs };

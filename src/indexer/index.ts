@@ -42,7 +42,7 @@ import { getBranchOrDefault, getBaseBranch, getHeadPath, isGitRepo } from "../gi
 import { isFullGitCommit, resolveLocalGitCommit, withMaterializedBranch } from "../git/branch-materialization.js";
 import { runGit } from "../git/branch-resolution.js";
 import { estimateSeedDistances } from "../git/seed-distance.js";
-import type { HostMode } from "../config/host.js";
+import { HOST_MODES, type HostMode } from "../config/host.js";
 import { isProjectIndexPathOwnedByProject, resolveProjectIndexPath } from "../config/paths.js";
 import { resolveMatchedRepositoryRoute, type RepositoryRoute } from "../config/repository-route.js";
 import { getChangedFiles, getWorkingTreeChanges } from "../tools/changed-files.js";
@@ -2367,6 +2367,7 @@ export class Indexer {
       if (options.keys) throw new Error("An idle prune selects the catalogs itself and takes no catalog keys.");
       if (!Number.isInteger(idleDays) || idleDays < 1) throw new Error("idleDays must be a positive integer.");
     }
+    const sessionIndexPath = this.indexPathOverride ?? resolveProjectIndexPath(this.projectRoot, this.config.scope, this.host);
     const surveyIdle = async (days: number, recordedActivity: ReadonlyMap<string, number>): Promise<IdleCatalogSurvey> => {
       const survey = await surveyIdleCatalogs({
         projectRoot: this.projectRoot,
@@ -2374,10 +2375,13 @@ export class Indexer {
         cutoffMs: idleCutoff(days, startedAt),
         keyFor: (identity) => this.getBranchCatalogKeyFor(identity),
         sidecarNames: catalogSidecarNames,
-        sessionsTakeLease: (checkoutPath) => {
-          const { indexing } = parseConfig(loadMergedConfig(checkoutPath, this.host, { strict: true }));
-          return indexing.autoIndex || indexing.watchFiles;
-        },
+        sessionIndexPath,
+        // Hosts can share a store and still differ in their global config.
+        sessionsTakeLease: (checkoutPath) => HOST_MODES.every((host) => {
+          const { indexing, scope } = parseConfig(loadMergedConfig(checkoutPath, host, { strict: true }));
+          const hostIndexPath = canonicalizePathForComparison(resolveProjectIndexPath(checkoutPath, scope, host));
+          return hostIndexPath !== canonicalizePathForComparison(sessionIndexPath) || indexing.autoIndex || indexing.watchFiles;
+        }),
         recordedActivity,
         signal: options.signal,
       });

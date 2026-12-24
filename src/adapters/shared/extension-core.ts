@@ -52,6 +52,7 @@ import { resolveCodebaseEditContext } from "../../tools/edit-context.js";
 import { registerCallGraphTools } from "./call-graph.js";
 import { withFallbackNotices } from "./retrieval-tools.js";
 import { configureBackgroundWorker, stopBackgroundWorker, waitForBackgroundWorkerStart } from "../../utils/background-worker.js";
+import { trackOpenSession } from "../../utils/session-activity.js";
 import { isHomeDirectory, startAutoIndexForBackgroundWorker, stopAutoIndexForBackgroundWorker } from "../../utils/auto-index.js";
 import { hasProjectMarker } from "../../utils/files.js";
 import { createWatcherWithIndexer } from "../../watcher/index.js";
@@ -126,6 +127,7 @@ export async function ensureCodebaseIndexSession(projectRoot: string): Promise<v
   // The background worker may become leader immediately. Create the Indexer and
   // its coordinator first so the startup callback cannot be dropped.
   getIndexerForProject(projectRoot, HOST);
+  trackOpenSession(projectRoot, config.scope, HOST);
   const watcherFactoryForConfig = (refreshedConfig: typeof config) => (
     refreshedConfig.indexing.watchFiles
       ? () => createWatcherWithIndexer(

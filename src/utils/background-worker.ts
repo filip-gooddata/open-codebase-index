@@ -122,7 +122,7 @@ function getErrorCode(error: unknown): string | undefined {
     : undefined;
 }
 
-function canonicalizePath(targetPath: string): string {
+export function canonicalizePath(targetPath: string): string {
   const resolved = path.resolve(targetPath);
   if (existsSync(resolved)) {
     try {

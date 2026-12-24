@@ -1,0 +1,27 @@
+contrib/local-wrapper/README.md
+  s_66170ff9ed3d13::t_258b5ea50730c2 23
+contrib/local-wrapper/install.sh
+  s_66170ff9ed3d13::t_6f61e074b3013d 15-16,261-283,289,291-308,310-312,314-328,343-344,346-355,357-360
+contrib/local-wrapper/monitor/README.md
+  s_66170ff9ed3d13::t_805077d5221f03 137-154
+contrib/local-wrapper/monitor/monitor.plist.template
+  s_66170ff9ed3d13::t_d1b0341e74f96b 5-7
+contrib/local-wrapper/test/run-tests.sh
+  s_66170ff9ed3d13::t_23c215c0c3929a 106-107,271,275,277,279-286,288-331
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "43b79cc154ebe162f1eddabe9db25e626f0798d3",
+  "prompts": {},
+  "sessions": {
+    "s_66170ff9ed3d13": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e18e8581-11d9-48cb-84b4-7012c5c7d329",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Filip Kalný <filip.kalny@gooddata.com>"
+    }
+  }
+}

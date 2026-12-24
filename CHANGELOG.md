@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.38.2-gd.20] - 2026-12-24
 
+Fork release on top of 0.38.2-gd.19. Existing stores stay readable and no forced rebuild is needed. The native module changed.
+
 ### Added
 
 - `ocbi prune --idle-days [<n>]` also removes the catalogs of worktrees that still exist but had no activity for `<n>` days (default 30). It is a dry run without `--apply`, works in batches that can be interrupted and repeated, and lists what it kept and why. The primary checkout, the base branch, the current checkout and the shared default catalog are never selected. Without the option, prune behaves as before.

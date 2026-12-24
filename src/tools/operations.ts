@@ -870,7 +870,7 @@ export async function getIndexStatus(
 export async function pruneBranchCatalogs(
   projectRoot: string | undefined,
   host: HostMode,
-  args: { keys?: readonly string[]; apply?: boolean } = {},
+  args: { keys?: readonly string[]; apply?: boolean; idleDays?: number } = {},
   control?: OperationControl,
 ): Promise<BranchPruneResult> {
   const root = getProjectRoot(projectRoot, host);

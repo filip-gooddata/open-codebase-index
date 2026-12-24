@@ -39,7 +39,7 @@ export interface CbiDeps {
   runPrune?: (
     projectRoot: string,
     host: HostMode,
-    options: { keys?: readonly string[]; apply: boolean },
+    options: { keys?: readonly string[]; apply: boolean; idleDays?: number },
   ) => Promise<BranchPruneResult>;
   runRepair?: (
     projectRoot: string,
@@ -54,6 +54,9 @@ export interface CbiDeps {
   printStderr?: TextSink;
 }
 
+/** Days without activity after which a bare `ocbi prune --idle-days` takes a worktree for idle. */
+const DEFAULT_PRUNE_IDLE_DAYS = 30;
+
 export interface CbiCommandArgs {
   project: string;
   host: HostMode;
@@ -65,6 +68,7 @@ export interface CbiCommandArgs {
   workingTree: boolean;
   json: boolean;
   apply: boolean;
+  idleDays?: number;
   force: boolean;
   allowPartial: boolean;
 }
@@ -79,8 +83,9 @@ Commands:
                                   Rebuild a broken vector index from the embeddings stored in the
                                   database, without re-embedding
   impact --working-tree [--json]  Inspect current indexed working-tree file impact
-  prune [<catalog-key>...] [--apply] [--json]
-                                  Remove branch catalogs no checked-out worktree uses (dry run unless --apply)
+  prune [<catalog-key>...] [--idle-days [<n>]] [--apply] [--json]
+                                  Remove branch catalogs no checked-out worktree uses (dry run unless --apply);
+                                  --idle-days also takes those of worktrees untouched for <n> days (30)
   index [options]                 Create or refresh the index
   unlock [<index-path>] [--force] [--json]
                                   Inspect and clear a stale index lock automatic recovery refused
@@ -115,7 +120,7 @@ function printCommandUsage(output: TextSink, command: string): void {
       + "unless --allow-partial accepts a vector index without them. Exits 0 when the vector index is readable\n"
       + "afterwards, 1 otherwise.",
     impact: "Usage: ocbi impact --working-tree [--json] [--project <path>] [--host <mode>] [--config <path>]",
-    prune: "Usage: ocbi prune [<catalog-key>...] [--apply] [--json] [--project <path>] [--host <mode>] [--config <path>]",
+    prune: "Usage: ocbi prune [<catalog-key>... | --idle-days [<n>]] [--apply] [--json] [--project <path>] [--host <mode>] [--config <path>]",
     unlock: "Usage: ocbi unlock [<index-path>] [--force] [--json] [--project <path>] [--host <mode>]\n"
       + "Shows the index lock and clears it when its owner has exited. Never clears a lock whose owner is running on\n"
       + "this machine. An owner on another machine, an unreadable lock record, or a lock updated in the last 15 minutes\n"
@@ -148,6 +153,7 @@ export function parseCbiCommandArgs(command: string, args: string[], cwd: string
   let workingTree = false;
   let json = false;
   let apply = false;
+  let idleDays: number | undefined;
   let force = false;
   let allowPartial = false;
   const positionals: string[] = [];
@@ -161,6 +167,18 @@ export function parseCbiCommandArgs(command: string, args: string[], cwd: string
     }
     if (command === "prune" && arg === "--apply") {
       apply = true;
+      continue;
+    }
+    if (command === "prune" && (arg === "--idle-days" || arg.startsWith("--idle-days="))) {
+      const next = args[index + 1];
+      if (arg === "--idle-days" && (next === undefined || next.startsWith("--"))) {
+        idleDays = DEFAULT_PRUNE_IDLE_DAYS;
+        continue;
+      }
+      const parsed = optionValue(args, index, "idle-days");
+      idleDays = /^[0-9]{1,5}$/.test(parsed.value) ? Number(parsed.value) : 0;
+      if (idleDays < 1) throw new Error("--idle-days must be a positive integer of at most five digits.");
+      index += parsed.consumed;
       continue;
     }
     if (command === "unlock" && arg === "--force") {
@@ -215,7 +233,10 @@ export function parseCbiCommandArgs(command: string, args: string[], cwd: string
     positionals.push(arg);
   }
 
-  return { project: project ?? resolveDefaultProjectRoot(cwd), host, config, limit, filePath, positionals, checkFreshness, workingTree, json, apply, force, allowPartial };
+  if (idleDays !== undefined && positionals.length > 0) {
+    throw new Error("--idle-days selects the catalogs itself and cannot be combined with catalog keys.");
+  }
+  return { project: project ?? resolveDefaultProjectRoot(cwd), host, config, limit, filePath, positionals, checkFreshness, workingTree, json, apply, idleDays, force, allowPartial };
 }
 
 async function initializeFromConfig(args: CbiCommandArgs, deps: CbiDeps): Promise<void> {
@@ -361,6 +382,7 @@ export async function runCbiCli(argv: string[], cwd: string, deps: CbiDeps = {})
       const result = await run(args.project, args.host, {
         keys: args.positionals.length > 0 ? args.positionals : undefined,
         apply: args.apply,
+        ...(args.idleDays !== undefined && { idleDays: args.idleDays }),
       });
       const { formatBranchPruneResult } = await import("../indexer/branch-prune.js");
       stdout(args.json ? JSON.stringify(result, null, 2) : formatBranchPruneResult(result));

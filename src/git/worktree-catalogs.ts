@@ -68,17 +68,25 @@ export function parseWorktreeList(porcelainZ: string): WorktreeEntry[] {
   return entries;
 }
 
+export interface WorktreeCatalog {
+  path: string;
+  /** False when Git still registers the worktree but its directory is gone. */
+  exists: boolean;
+  /** Every catalog identity the worktree can index into. */
+  identities: string[];
+}
+
 /**
- * Catalog identities every checked-out worktree of the repository at
- * projectRoot can index into. Each worktree is named the way the Indexer names
- * its own checkout (getBranchOrDefault reads its HEAD), plus the identity Git
- * reports, so a worktree whose HEAD the Indexer cannot parse still protects its
- * fallback catalog. A worktree neither can name fails the whole listing.
+ * Checked-out worktrees of the repository at projectRoot with the catalog
+ * identities each can index into. Each worktree is named the way the Indexer
+ * names its own checkout (getBranchOrDefault reads its HEAD), plus the identity
+ * Git reports, so a worktree whose HEAD the Indexer cannot parse still protects
+ * its fallback catalog. A worktree neither can name fails the whole listing.
  */
-export async function listWorktreeCatalogIdentities(
+export async function listWorktreeCatalogs(
   projectRoot: string,
   options: { signal?: AbortSignal } = {},
-): Promise<Set<string>> {
+): Promise<WorktreeCatalog[]> {
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" };
   for (const name of REPOSITORY_ENV_OVERRIDES) delete env[name];
   const { stdout } = await execFileAsync("git", ["worktree", "list", "--porcelain", "-z"], {
@@ -90,14 +98,24 @@ export async function listWorktreeCatalogIdentities(
     signal: options.signal,
   });
 
-  const identities = new Set<string>();
-  for (const entry of parseWorktreeList(stdout)) {
+  return parseWorktreeList(stdout).map((entry) => {
+    const identities = new Set<string>();
     if (entry.identity !== null) identities.add(entry.identity);
-    if (existsSync(entry.path)) {
+    const exists = existsSync(entry.path);
+    if (exists) {
       identities.add(getBranchOrDefault(entry.path));
     } else if (entry.identity === null) {
       throw new Error(`Cannot name the catalog of worktree ${entry.path}.`);
     }
-  }
-  return identities;
+    return { path: entry.path, exists, identities: [...identities] };
+  });
+}
+
+/** Catalog identities every checked-out worktree of the repository at projectRoot can index into. */
+export async function listWorktreeCatalogIdentities(
+  projectRoot: string,
+  options: { signal?: AbortSignal } = {},
+): Promise<Set<string>> {
+  const worktrees = await listWorktreeCatalogs(projectRoot, options);
+  return new Set(worktrees.flatMap((worktree) => worktree.identities));
 }

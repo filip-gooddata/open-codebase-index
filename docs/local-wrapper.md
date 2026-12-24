@@ -43,7 +43,7 @@ is none ([the plugin server](installation.md#server-for-the-claude-code-and-code
 | `rebuild` | `ocbi-rebuild [checkout]`: a full rebuild from the primary, then an incremental index of every other worktree, in a launchd job or systemd user unit that outlives the terminal, waiting out `INDEX_BUSY` and notifying at the start and end. The post-checkout hook tells you when a rebuild is needed; an optional timer (`ocbi-check.sh`) does the same on a clock; see [Scheduled check](#scheduled-check). |
 | `notify` | Desktop notifications for the rebuild, the optional scheduled check and, through `ocbi hooks install --stale-notify`, the post-checkout hook's daily compatibility and stale-catalog checks, on macOS and Linux. |
 | `mcp` | `ocbi-mcp` in the bin dir, running `$OCBI_HOME/pkg` with the Node.js `install.sh` found. The Claude Code and Codex plugins start the first `ocbi-mcp` on `PATH`, so this gives them the pinned package, with no `npx` download and no network. It is placed only in front of an installed package that reports plugin version skew (0.38.2-gd.9 or later); otherwise the installer says why it skipped it and leaves the bin dir alone. |
-| `pkg` | `npm install` of a pinned package spec into `$OCBI_HOME/pkg`. |
+| `pkg` | `npm install` of a pinned package spec into a new directory, which replaces `$OCBI_HOME/pkg` by rename once both commands in it start. When the download or a check fails, the installed package stays as it is. The replaced package is kept in `$OCBI_HOME/pkg.previous`. |
 
 `ocbi-mcp` and the rebuild run the Node.js that `install.sh` found (or `--node`), with
 `dist/cbi.js` or `dist/cli.js` from `$OCBI_HOME/pkg`. `install.sh` installs the package first and
@@ -231,7 +231,10 @@ in step 2. Restarting every agent session after step 2 gets there. Then:
   [Human CLI](installation.md#human-cli); with the bundle's install, run it as
   `<node> $OCBI_HOME/pkg/node_modules/open-codebase-index/dist/cbi.js prune`. The post-checkout
   hook logs the count once a day and notifies past `OCBI_STALE_THRESHOLD` (15) when installed
-  with `--stale-notify`. Stale catalogs never need a rebuild.
+  with `--stale-notify`. Stale catalogs never need a rebuild. When most of the store belongs to
+  worktrees that still exist but nobody uses, add `--idle-days 30`: it also takes the catalogs of
+  worktrees without activity for that long, and never those of the primary checkout, the base
+  branch or the current checkout.
 - A full rebuild is needed only when `ocbi status` reports the store's `compatibility` as
   incompatible: its embeddings come from another provider, model or dimension count (after
   changing `embeddingProvider` or `embeddingModel`), or a release changed a store format (the

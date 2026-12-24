@@ -59,7 +59,8 @@ import {
   type VectorPublication,
 } from "./vector-publication.js";
 import { getChunkGitBlame, type GitBlameMetadata } from "./git-blame.js";
-import { applyBranchPrune, BRANCH_PRUNE_ORPHAN_GC_PENDING_KEY, BRANCH_SEED_METADATA_PREFIXES, collectBranchPruneOrphans, planBranchPrune, withoutLiveCatalogs, type BranchPrunePlan, type BranchPruneResult } from "./branch-prune.js";
+import { applyBranchPrune, applyIdleBranchPrune, BRANCH_PRUNE_ORPHAN_GC_PENDING_KEY, BRANCH_SEED_METADATA_PREFIXES, catalogSidecarNames, collectBranchPruneOrphans, planBranchPrune, readRecordedIdleActivity, withoutLiveCatalogs, type BranchPrunePlan, type BranchPruneResult } from "./branch-prune.js";
+import { idleCutoff, surveyIdleCatalogs, type IdleCatalogSurvey } from "./prune/idle-catalogs.js";
 import {
   computeSymbolId,
   FallbackView,
@@ -2353,11 +2354,31 @@ export class Indexer {
   /**
    * Remove branch catalogs no checked-out worktree uses. Apply holds the index
    * lock and commits only after a fresh worktree read still finds them unused.
+   * With idleDays it also takes catalogs whose every worktree is that long idle,
+   * in several transactions that each repeat the check.
    */
   async pruneBranchCatalogs(
-    options: { keys?: readonly string[]; apply?: boolean; signal?: AbortSignal } = {},
+    options: { keys?: readonly string[]; apply?: boolean; idleDays?: number; signal?: AbortSignal } = {},
   ): Promise<BranchPruneResult> {
     const startedAt = Date.now();
+    const { idleDays } = options;
+    if (idleDays !== undefined) {
+      if (options.keys) throw new Error("An idle prune selects the catalogs itself and takes no catalog keys.");
+      if (!Number.isInteger(idleDays) || idleDays < 1) throw new Error("idleDays must be a positive integer.");
+    }
+    const surveyIdle = async (days: number, recordedActivity: ReadonlyMap<string, number>): Promise<IdleCatalogSurvey> => {
+      const survey = await surveyIdleCatalogs({
+        projectRoot: this.projectRoot,
+        indexPath: this.indexPath,
+        cutoffMs: idleCutoff(days, startedAt),
+        keyFor: (identity) => this.getBranchCatalogKeyFor(identity),
+        sidecarNames: catalogSidecarNames,
+        recordedActivity,
+        signal: options.signal,
+      });
+      throwIfOperationAborted(options.signal);
+      return survey;
+    };
     const readLiveKeys = async (): Promise<ReadonlySet<string>> => {
       const identities = await listWorktreeCatalogIdentities(this.projectRoot, { signal: options.signal });
       throwIfOperationAborted(options.signal);
@@ -2378,11 +2399,18 @@ export class Indexer {
       const planning = Database.openReadOnly(dbPath);
       let plan: BranchPrunePlan;
       let committedPruneLeftOrphans: boolean;
+      let recordedActivity: ReadonlyMap<string, number> = new Map();
       try {
+        let survey: IdleCatalogSurvey | undefined;
+        if (idleDays !== undefined) {
+          recordedActivity = readRecordedIdleActivity(planning);
+          survey = await surveyIdle(idleDays, recordedActivity);
+        }
         plan = planBranchPrune({
           database: planning,
           indexPath: this.indexPath,
           liveKeys,
+          idle: survey && { survey, nowMs: startedAt },
           keys: options.keys,
           candidateKeyFilter: this.config.scope === "global"
             ? (key) => key.startsWith(projectKeyPrefix)
@@ -2408,6 +2436,7 @@ export class Indexer {
         removed: applied?.applied ? applied.removed : null,
         gc: applied?.applied ? applied.gc : gc,
         elapsedMs: Date.now() - startedAt,
+        ...(idleDays !== undefined && { idle: { days: idleDays, protected: plan.protected } }),
       });
       // A refused explicit key means the request was wrong: apply none of it, and
       // leave the store unopened for writing unless an interrupted prune needs it.
@@ -2419,6 +2448,13 @@ export class Indexer {
         // The lease clears an interrupted prune's recovery marker once this run returns,
         // so even a refused request first finishes a committed prune's orphan collection.
         if (refused) return result(null, collectBranchPruneOrphans(database));
+
+        if (idleDays !== undefined) {
+          const pruned = await applyIdleBranchPrune(database, plan, async () =>
+            new Set((await surveyIdle(idleDays, recordedActivity)).protectedKeys.keys()));
+          plan = { ...plan, refused: pruned.refused };
+          return result(pruned.applied);
+        }
 
         // Git takes no index lock to check out a worktree, so the deletes commit
         // only if a fresh read after them still finds every catalog unused.

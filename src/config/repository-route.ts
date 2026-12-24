@@ -204,6 +204,17 @@ function decideRole(layout: RepositoryLayout, config: Record<string, unknown>): 
   };
 }
 
+/**
+ * Primary checkout of a repository as its config file names it now, or null when
+ * a bare-base layout configures none. Unlike the cached route, a configured
+ * primary that does not resolve is an error: callers use it to protect data.
+ */
+export function readPrimaryCheckout(layout: RepositoryLayout): string | null {
+  const decision = decideRole(layout, readRepositoryConfig(getRepositoryConfigPath(layout.commonDir)) ?? {});
+  if (decision.warning) throw new Error(`Cannot resolve the primary checkout: ${decision.reason}.`);
+  return decision.primaryPath;
+}
+
 function buildRoute(projectRoot: string, host: HostMode): RepositoryRoute {
   const layout = resolveRepositoryLayout(projectRoot);
   const configPath = layout ? getRepositoryConfigPath(layout.commonDir) : null;

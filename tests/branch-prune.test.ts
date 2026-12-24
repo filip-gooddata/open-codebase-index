@@ -1,14 +1,16 @@
 import { execFileSync, spawnSync } from "child_process";
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { runCbiCli } from "../src/adapters/cbi.js";
+import { parseCbiCommandArgs, runCbiCli } from "../src/adapters/cbi.js";
+import { resetRepositoryRoutesForTests } from "../src/config/repository-route.js";
 import { parseConfig } from "../src/config/schema.js";
 import { parseWorktreeList } from "../src/git/worktree-catalogs.js";
-import { BRANCH_PRUNE_ORPHAN_GC_PENDING_KEY, planBranchPrune } from "../src/indexer/branch-prune.js";
+import { batchBranchPruneCatalogs, BRANCH_PRUNE_ORPHAN_GC_PENDING_KEY, planBranchPrune } from "../src/indexer/branch-prune.js";
 import { Indexer } from "../src/indexer/index.js";
 import { acquireIndexLock, IndexLockContentionError, releaseIndexLock } from "../src/indexer/index-lock.js";
 import { Database, hashContent } from "../src/native/index.js";
@@ -80,6 +82,7 @@ describe("Indexer.pruneBranchCatalogs", () => {
   });
 
   afterEach(async () => {
+    resetRepositoryRoutesForTests();
     for (const indexer of openIndexers.splice(0)) await indexer.close();
     vi.restoreAllMocks();
     // Git and indexer teardown can still be flushing into the repo, so removal can lose the race with ENOTEMPTY.
@@ -591,6 +594,269 @@ describe("Indexer.pruneBranchCatalogs", () => {
     expect(count(`SELECT COUNT(*) AS n FROM metadata WHERE key LIKE '%.${hashContent("edges-only").slice(0, 24)}'`)).toBe(0);
   });
 
+  describe("with idleDays", () => {
+    const DAY_MS = 24 * 60 * 60 * 1000;
+
+    function gitDirOf(checkout: string): string {
+      return git(checkout, ["rev-parse", "--absolute-git-dir"]);
+    }
+
+    function gitFiles(checkout: string): string[] {
+      return ["HEAD", "index", "logs/HEAD"].map((name) => path.join(gitDirOf(checkout), name));
+    }
+
+    function sidecars(branch: string): string[] {
+      const namespace = hashContent(branch).slice(0, 16);
+      return fs.readdirSync(indexPath).filter((name) => name.includes(`.${namespace}.`)).map((name) => path.join(indexPath, name));
+    }
+
+    function age(files: string[], days: number): void {
+      const time = new Date(Date.now() - days * DAY_MS);
+      for (const file of files) fs.utimesSync(file, time, time);
+    }
+
+    /** Adds an indexed worktree for a new branch, untouched for the given number of days. */
+    function addWorktree(branch: string, days: number): string {
+      const checkout = path.join(tempDir, `wt-${branch}`);
+      git(repo, ["worktree", "add", "-b", branch, checkout]);
+      seedCatalog(branch);
+      age([...gitFiles(checkout), ...sidecars(branch)], days);
+      return checkout;
+    }
+
+    function ageEverything(days: number): void {
+      for (const checkout of [repo, path.join(tempDir, "wt-feature"), path.join(tempDir, "wt-detached")]) age(gitFiles(checkout), days);
+      for (const branch of ["main", "feature", detachedKey]) age(sidecars(branch), days);
+    }
+
+    const keys = (catalogs: readonly { key: string }[]) => catalogs.map(({ key }) => key);
+
+    it("selects idle worktrees next to stale catalogs and reports both sides", async () => {
+      seedStore();
+      const idlePath = addWorktree("idle", 40);
+      addWorktree("recent", 5);
+
+      const result = await createIndexer().pruneBranchCatalogs({ idleDays: 30 });
+
+      expect(result.applied).toBe(false);
+      expect(keys(result.catalogs)).toEqual(["gone", "idle", "pr/42"]);
+      expect(result.catalogs[0].idle).toBeUndefined();
+      expect(result.catalogs[1].idle).toMatchObject({ idleDays: 40, worktrees: [idlePath] });
+      expect(result.idle?.days).toBe(30);
+      expect(result.idle?.protected).toEqual([
+        expect.objectContaining({ key: detachedKey, reason: "active worktree", idleDays: 0 }),
+        expect.objectContaining({ key: "feature", reason: "active worktree", idleDays: 0 }),
+        { key: "main", reason: "primary checkout", lastActivity: null, idleDays: null },
+        expect.objectContaining({ key: "recent", reason: "active worktree", idleDays: 5 }),
+      ].sort((a, b) => a.key < b.key ? -1 : 1));
+      expect(catalogRows("idle")).toBe(5);
+      expect((await createIndexer().pruneBranchCatalogs()).idle).toBeUndefined();
+      expect(keys((await createIndexer().pruneBranchCatalogs()).catalogs)).toEqual(["gone", "pr/42"]);
+    });
+
+    it.each(["HEAD", "index", "logs/HEAD", "sidecar", "session"])("takes a recent %s as activity", async (evidence) => {
+      seedStore();
+      const checkout = addWorktree("idle", 40);
+      const now = new Date();
+      if (evidence === "sidecar") fs.utimesSync(sidecars("idle")[0], now, now);
+      else if (evidence === "session") {
+        const key = `${fs.realpathSync.native(indexPath)}::${fs.realpathSync.native(checkout)}`;
+        fs.mkdirSync(path.join(indexPath, `background-worker.${createHash("sha256").update(key).digest("hex").slice(0, 32)}.lease`));
+      } else fs.utimesSync(path.join(gitDirOf(checkout), evidence), now, now);
+
+      const result = await createIndexer().pruneBranchCatalogs({ idleDays: 30 });
+
+      expect(keys(result.catalogs)).toEqual(["gone", "pr/42"]);
+      expect(result.idle?.protected).toContainEqual(expect.objectContaining({ key: "idle", reason: "active worktree", idleDays: 0 }));
+    });
+
+    it("treats a worktree as active when any evidence is missing", async () => {
+      seedStore();
+      const noLog = addWorktree("no-log", 40);
+      fs.rmSync(path.join(gitDirOf(noLog), "logs", "HEAD"));
+      addWorktree("no-sidecar", 40);
+      for (const file of sidecars("no-sidecar")) fs.rmSync(file);
+      fs.rmSync(addWorktree("missing", 40), { recursive: true });
+
+      const result = await createIndexer().pruneBranchCatalogs({ idleDays: 30 });
+
+      expect(keys(result.catalogs)).toEqual(["gone", "pr/42"]);
+      const reasons = Object.fromEntries(result.idle!.protected.map(({ key, reason }) => [key, reason]));
+      expect(reasons).toMatchObject({
+        "no-log": "activity unknown, treated as active: no logs/HEAD in the git directory",
+        "no-sidecar": "activity unknown, treated as active: no record of its last index run",
+        missing: "worktree directory is missing but still registered with Git",
+      });
+    });
+
+    it("keeps a catalog while one of the worktrees that share it is active", async () => {
+      seedStore();
+      const second = path.join(tempDir, "wt-detached-2");
+      git(repo, ["worktree", "add", "--detach", second, "HEAD"]);
+      ageEverything(40);
+
+      age(gitFiles(second), 2);
+      expect(keys((await createIndexer().pruneBranchCatalogs({ idleDays: 30 })).catalogs)).not.toContain(detachedKey);
+      age(gitFiles(second), 35);
+      const result = await createIndexer().pruneBranchCatalogs({ idleDays: 30 });
+      expect(result.catalogs.find(({ key }) => key === detachedKey)?.idle).toMatchObject({ idleDays: 35 });
+    });
+
+    function configurePrimary(primaryPath: string): void {
+      const directory = path.join(repo, ".git", "codebase-index");
+      fs.mkdirSync(directory, { recursive: true });
+      fs.writeFileSync(path.join(directory, "config.json"), JSON.stringify({
+        storage: { indexPath }, checkouts: { primary: { path: primaryPath } },
+      }));
+    }
+
+    it("never selects the primary, base, current or default catalog, however old", async () => {
+      seedStore();
+      const primary = addWorktree("primary", 400);
+      const current = addWorktree("current", 400);
+      seedCatalog("default");
+      seedCatalog("trunk-of-remote");
+      git(repo, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk-of-remote"]);
+      ageEverything(400);
+      configurePrimary(primary);
+      const indexer = new Indexer(current, config, "opencode");
+      openIndexers.push(indexer);
+
+      const result = await indexer.pruneBranchCatalogs({ idleDays: 30, apply: true });
+
+      expect(result.indexPath).toBe(indexPath);
+      expect(Object.fromEntries(result.idle!.protected.map(({ key, reason }) => [key, reason]))).toEqual({
+        main: "base branch",
+        "trunk-of-remote": "base branch",
+        primary: "primary checkout",
+        current: "current checkout",
+        default: "shared default catalog",
+      });
+      for (const { key } of result.idle!.protected) expect(catalogRows(key), key).toBe(5);
+      expect(keys(result.catalogs)).toEqual([detachedKey, "feature", "gone", "pr/42"].sort());
+    });
+
+    it("refuses when the configured primary or a remote's default branch cannot be resolved", async () => {
+      seedStore();
+      ageEverything(400);
+      configurePrimary(path.join(tempDir, "nowhere"));
+      await expect(createIndexer().pruneBranchCatalogs({ idleDays: 30, apply: true })).rejects.toThrow(/Cannot resolve the primary checkout/);
+      fs.rmSync(path.join(repo, ".git", "codebase-index"), { recursive: true });
+      resetRepositoryRoutesForTests();
+
+      fs.mkdirSync(path.join(repo, ".git", "refs", "remotes", "origin"), { recursive: true });
+      fs.writeFileSync(path.join(repo, ".git", "refs", "remotes", "origin", "HEAD"), "broken\n");
+      await expect(createIndexer().pruneBranchCatalogs({ idleDays: 30, apply: true })).rejects.toThrow(/Cannot resolve the base branch/);
+      expect(catalogRows("gone")).toBe(5);
+      expect(catalogRows("feature")).toBe(5);
+    });
+
+    /** Makes every catalog count as a full batch. */
+    function oneCatalogPerBatch(): void {
+      const original = Database.prototype.countBranchCatalogRows;
+      vi.spyOn(Database.prototype, "countBranchCatalogRows").mockImplementation(function (this: Database, ...args) {
+        return original.apply(this, args).map((rows) => ({ ...rows, branchChunks: 1_000_000 }));
+      });
+    }
+
+    it("deletes in batches and collects orphans once", async () => {
+      seedStore();
+      addWorktree("idle", 40);
+      oneCatalogPerBatch();
+      const deletes = vi.spyOn(Database.prototype, "deleteBranchCatalogs");
+      const collections = vi.spyOn(Database.prototype, "gcOrphanChunks");
+
+      const result = await createIndexer().pruneBranchCatalogs({ idleDays: 30, apply: true });
+
+      expect(deletes.mock.calls.map(([branches]) => branches)).toEqual([["gone"], ["idle"], ["pr/42"]]);
+      expect(collections).toHaveBeenCalledTimes(1);
+      expect(result.removed).toMatchObject({ branchChunks: 6, branchSymbols: 6, sidecars: 9 });
+      expect(result.gc).toMatchObject({ chunks: 3, symbols: 3 });
+      expect(count("SELECT COUNT(*) AS n FROM metadata WHERE key LIKE 'prune.%'")).toBe(0);
+      expect(fs.existsSync(path.join(tempDir, "wt-idle", "a.ts"))).toBe(true);
+    });
+
+    it("keeps a worktree that becomes active after the deletes, before the commit", async () => {
+      seedStore();
+      const checkout = addWorktree("idle", 40);
+      const original = Database.prototype.deleteBranchCatalogs;
+      vi.spyOn(Database.prototype, "deleteBranchCatalogs").mockImplementation(function (this: Database, ...args) {
+        const now = new Date();
+        fs.utimesSync(path.join(gitDirOf(checkout), "HEAD"), now, now);
+        return original.apply(this, args);
+      });
+
+      const result = await createIndexer().pruneBranchCatalogs({ idleDays: 30, apply: true });
+
+      expect(result.refused).toEqual([{ key: "idle", reason: "became active or protected while pruning" }]);
+      expect(keys(result.catalogs)).toEqual(["gone", "pr/42"]);
+      expect(catalogRows("idle")).toBe(5);
+      expect(sidecarCount("idle")).toBe(3);
+    });
+
+    it("keeps a stale branch that is checked out after an earlier batch committed", async () => {
+      seedStore();
+      addWorktree("idle", 40);
+      oneCatalogPerBatch();
+      git(repo, ["branch", "pr/42"]);
+      const original = Database.prototype.commitWriteTransaction;
+      vi.spyOn(Database.prototype, "commitWriteTransaction").mockImplementationOnce(function (this: Database) {
+        original.apply(this);
+        git(repo, ["worktree", "add", path.join(tempDir, "wt-pr"), "pr/42"]);
+      });
+
+      const result = await createIndexer().pruneBranchCatalogs({ idleDays: 30, apply: true });
+
+      expect(keys(result.catalogs)).toEqual(["gone", "idle"]);
+      expect(keys(result.refused)).toEqual(["pr/42"]);
+      expect(catalogRows("pr/42")).toBe(5);
+    });
+
+    it("finishes on the next run when a batch dies after removing sidecars", async () => {
+      seedStore();
+      addWorktree("idle", 40);
+      oneCatalogPerBatch();
+      const original = Database.prototype.commitWriteTransaction;
+      let commits = 0;
+      vi.spyOn(Database.prototype, "commitWriteTransaction").mockImplementation(function (this: Database) {
+        commits += 1;
+        if (commits === 2) throw new Error("interrupted.");
+        original.apply(this);
+      });
+
+      await expect(createIndexer().pruneBranchCatalogs({ idleDays: 30, apply: true }))
+        .rejects.toThrow("interrupted. 1 catalog had already been removed; run the prune again to finish.");
+      expect(catalogRows("gone")).toBe(0);
+      expect(catalogRows("idle")).toBe(5);
+      expect(sidecarCount("idle")).toBe(0);
+      expect(count("SELECT COUNT(*) AS n FROM chunks WHERE chunk_id = 'c-gone-only'")).toBe(1);
+      vi.restoreAllMocks();
+      leaveDeadPruneOwner("55555555-5555-4555-8555-555555555555");
+
+      const retry = await createIndexer().pruneBranchCatalogs({ idleDays: 30, apply: true });
+      expect(keys(retry.catalogs)).toEqual(["idle", "pr/42"]);
+      expect(retry.catalogs[0].idle?.idleDays).toBe(40);
+      expect(count("SELECT COUNT(*) AS n FROM chunks WHERE chunk_id IN ('c-gone-only', 'c-idle-only', 'c-pr/42-only')")).toBe(0);
+      expect(count("SELECT COUNT(*) AS n FROM metadata WHERE key LIKE 'prune.%'")).toBe(0);
+      expect(fs.readdirSync(indexPath).some((name) => name.startsWith("indexing.lock"))).toBe(false);
+    });
+
+    it("shows idle and protected catalogs through the CLI", async () => {
+      seedStore();
+      addWorktree("idle", 40);
+      const stdout: string[] = [];
+      const io = { printStdout: (text: string) => stdout.push(text), printStderr: () => {} };
+
+      expect(await runCbiCli(["node", "cbi", "prune", "--idle-days", "--project", repo], tempDir, io)).toBe(0);
+      expect(stdout[0]).toMatch(/Idle threshold: 30 days\. Protected 3 catalogs:/);
+      expect(stdout[0]).toMatch(/ {2}main {2}primary checkout/);
+      expect(stdout[0]).toMatch(/ {2}idle {2}branch_chunks=.* last_activity=\S+ idle_days=40/);
+      expect(await runCbiCli(["node", "cbi", "prune", "--idle-days=50", "--json", "--project", repo], tempDir, io)).toBe(0);
+      expect(JSON.parse(stdout[1])).toMatchObject({ applied: false, idle: { days: 50 } });
+      expect(keys(JSON.parse(stdout[1]).catalogs)).toEqual(["gone", "pr/42"]);
+    });
+  });
+
   it("keeps the default catalog of a subdirectory project through the CLI", async () => {
     seedStore();
     const subdir = path.join(repo, "sub");
@@ -660,6 +926,29 @@ describe("cbi prune arguments", () => {
 
     expect(code).toBe(0);
     expect(runPrune).toHaveBeenCalledWith("/p", "claude", { keys: ["a", "b"], apply: true });
+  });
+
+  it.each([
+    [["--idle-days"], 30],
+    [["--idle-days", "--apply"], 30],
+    [["--idle-days", "45"], 45],
+    [["--idle-days=7"], 7],
+  ])("parses %j", (args, idleDays) => {
+    expect(parseCbiCommandArgs("prune", args, "/")).toMatchObject({ idleDays, positionals: [] });
+  });
+
+  it.each([
+    ["--idle-days", "0"], ["--idle-days=1.5"], ["--idle-days", "-3"], ["--idle-days", "old-branch"], ["--idle-days="],
+    ["old-branch", "--idle-days"], ["--idle-days", "30", "old-branch"],
+  ])("rejects %j %j %j", (...args) => {
+    expect(() => parseCbiCommandArgs("prune", args.filter((arg) => arg !== undefined), "/")).toThrow(/--idle-days/);
+  });
+
+  it("splits catalogs into batches by row count, keeping an oversized one alone", () => {
+    const catalog = (key: string, branchChunks: number) =>
+      ({ key, rows: { branchChunks, branchSymbols: 0, branchCallEdges: 0, branchCallEdgesStale: 0 }, sidecars: [] });
+    const batches = batchBranchPruneCatalogs([catalog("a", 4), catalog("b", 6), catalog("c", 1), catalog("d", 50), catalog("e", 1)], 10);
+    expect(batches.map((batch) => batch.map(({ key }) => key))).toEqual([["a", "b"], ["c"], ["d"], ["e"]]);
   });
 
   it("rejects --apply on other commands", async () => {

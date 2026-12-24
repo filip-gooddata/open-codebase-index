@@ -436,6 +436,52 @@ export function loginUser(token: string): string {
     });
   });
 
+  describe("a worktree whose catalog an idle prune removed", () => {
+    async function pruneIdleWorktree(): Promise<void> {
+      const gitDir = git(worktree, ["rev-parse", "--absolute-git-dir"]);
+      const old = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+      for (const file of [
+        ...["HEAD", "index", "logs/HEAD"].map((name) => path.join(gitDir, name)),
+        ...["file-hashes.json", "file-dependencies.json", "failed-batches.json"].map((name) => sidecar(name, "feature")).filter((file) => fs.existsSync(file)),
+      ]) fs.utimesSync(file, old, old);
+      const pruner = new Indexer(repo, config(), HOST);
+      try {
+        const result = await pruner.pruneBranchCatalogs({ idleDays: 30, apply: true });
+        expect(result.catalogs.map(({ key }) => key)).toEqual(["feature"]);
+      } finally {
+        await pruner.close();
+      }
+      expect(withStore((database) => database.getBranchChunkIds("feature"))).toEqual([]);
+    }
+
+    it("answers from the donor while the writer is busy, then seeds itself again", async () => {
+      await indexCheckout(worktree);
+      await pruneIdleWorktree();
+      await holdLock();
+      start();
+      const { value, fallback } = await withRetrievalFallback(() => searchCodebase(worktree, HOST, "validateToken"));
+      expect(relativePaths(value)).toContain("src/auth.ts");
+      expect(fallback).toMatchObject({ source: "donor", branch: "main" });
+
+      await releaseLock();
+      await vi.waitFor(() => expect(getAutoIndexStatus(worktree, HOST).state).toBe("ready"), { timeout: 30_000, interval: 100 });
+      expect(withStore((database) => database.getBranchChunkIds("feature").sort()))
+        .toEqual(withStore((database) => database.getBranchChunkIds("main").sort()));
+    });
+
+    it("seeds again for an indexer that had the pruned catalog loaded", async () => {
+      const indexer = new Indexer(worktree, config(), HOST);
+      try {
+        await indexer.index();
+        await pruneIdleWorktree();
+        await expect(indexer.index()).resolves.toMatchObject({ seededFrom: "main" });
+        expect((await indexer.search("validateToken")).map((result) => path.basename(result.filePath))).toContain("auth.ts");
+      } finally {
+        await indexer.close();
+      }
+    });
+  });
+
   describe("a worktree whose own index is stale", () => {
     beforeEach(async () => {
       await indexCheckout(worktree);

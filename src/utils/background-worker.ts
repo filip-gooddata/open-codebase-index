@@ -11,6 +11,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import * as os from "node:os";
@@ -169,6 +170,22 @@ function leaseDirectoryName(identity: BackgroundWorkerIdentity): string {
 
 function leasePathFor(identity: BackgroundWorkerIdentity): string {
   return path.join(identity.canonicalIndexPath, leaseDirectoryName(identity));
+}
+
+/** Newest write to the lease a session in projectRoot holds on the index, or null without one. */
+export function readBackgroundWorkerActivity(indexPath: string, projectRoot: string): number | null {
+  const canonicalIndexPath = canonicalizePath(indexPath);
+  const canonicalProjectRoot = canonicalizePath(projectRoot);
+  const leasePath = leasePathFor({
+    canonicalIndexPath,
+    canonicalProjectRoot,
+    key: `${canonicalIndexPath}::${canonicalProjectRoot}`,
+  });
+  const lease = statSync(leasePath, { throwIfNoEntry: false });
+  if (!lease) return null;
+  const files = readdirSync(leasePath)
+    .map((name) => statSync(path.join(leasePath, name), { throwIfNoEntry: false })?.mtimeMs ?? 0);
+  return Math.max(lease.mtimeMs, ...files);
 }
 
 function parseOwner(value: unknown): BackgroundWorkerLeaseOwner | null {
